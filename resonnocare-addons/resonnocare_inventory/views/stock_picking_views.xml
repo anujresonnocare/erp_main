@@ -124,7 +124,7 @@
         <field name="name">GRN Acknowledgement</field>
         <field name="res_model">stock.picking</field>
         <field name="view_mode">list,form</field>
-        <field name="domain">[[('picking_type_id.name', 'ilike', 'Transit To Clinic'),('state','in', ('draft','confirmed','assigned','waiting'))]]</field>
+        <field name="domain">[('picking_type_id.name', 'ilike', 'Transit To Clinic'),('state','in', ('draft','confirmed','assigned','waiting'))]</field>
         <field name="context">{'create': False}</field>
     </record>
 

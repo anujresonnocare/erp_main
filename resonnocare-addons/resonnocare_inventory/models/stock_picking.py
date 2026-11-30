@@ -503,11 +503,13 @@ class StockPicking(models.Model):
                 "Clinic warehouse/stock location is not configured for this user."
             )
 
-        domain = [
-            ("state", "!=", "cancel"),
-            ("picking_type_code", "=", "internal"),
-            ("location_dest_id", "child_of", clinic.stock_location_id.id),
-        ]
+        # domain = [
+        #     ("state", "!=", "cancel"),
+        #     ("picking_type_code", "=", "internal"),
+        #     ("location_dest_id", "child_of", clinic.stock_location_id.id),
+        # ]
+
+        domain = [('picking_type_id.name', 'ilike', 'Transit To Clinic'),('state','in', ('draft','confirmed','assigned','waiting'))]
 
         return {
             "type": "ir.actions.act_window",
@@ -549,12 +551,14 @@ class StockPicking(models.Model):
                 "Clinic warehouse/stock location is not configured for this user."
             )
 
-        domain = [
-            ("state", "=", "assigned"),
-            ("picking_type_code", "=", "internal"),
-            ("location_dest_id", "child_of", clinic.stock_location_id.id),
-            ("stn_acknowledged_by_id", "=", False),
-        ]
+        # domain = [
+        #     ("state", "=", "assigned"),
+        #     ("picking_type_code", "=", "internal"),
+        #     ("location_dest_id", "child_of", clinic.stock_location_id.id),
+        #     ("stn_acknowledged_by_id", "=", False),
+        # ]
+
+        domain = [('picking_type_id.name', 'ilike', 'Transit To Clinic'),("location_dest_id", "child_of", clinic.stock_location_id.id),("stn_acknowledged_by_id", "=", False),('state','in', ('draft','confirmed','assigned','waiting'))]
 
         return {
             "type": "ir.actions.act_window",
