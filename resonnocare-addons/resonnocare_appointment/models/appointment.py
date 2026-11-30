@@ -1104,10 +1104,10 @@ class ResonnocareAppointment(models.Model):
             move_vals.append((0, 0, move_val))
 
         supply_picking = self.env["stock.picking"].create({
-            "picking_type_id": picking_type.id,
-            "location_id": source_location.id,
+            "picking_type_id": clinic.picking_type.id,
+            # "location_id": source_location.id,
             "partner_id": self.patient_id.id,
-            "location_dest_id": destination_location.id,
+            # "location_dest_id": destination_location.id,
             "origin": f"{self.appointment_id or self.display_name}",
             "company_id": company.id,
             "move_ids_without_package": move_vals,
