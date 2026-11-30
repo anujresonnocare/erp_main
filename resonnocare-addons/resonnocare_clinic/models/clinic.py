@@ -352,6 +352,15 @@ class ResonnocareClinic(models.Model):
     sharing_applicable_from = fields.Date()
     sharing_applicable_to = fields.Date()
 
+
+
+    
+
+    picking_type = fields.Many2one(
+        "stock.picking.type",
+        string="Picking Type"
+    )
+
     # ---------------------------------------------------------
     # Creation Rules (Wizard-only)
     # ---------------------------------------------------------

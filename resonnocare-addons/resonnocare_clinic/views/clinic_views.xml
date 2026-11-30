@@ -202,6 +202,7 @@
                         <page string="Inventory Locations" groups="resonnocare_base.group_resonnocare_super_admin">
                             <group>
                                 <group string="Clinic Warehouses">
+                                    <field name="picking_type"/>
                                     <field name="warehouse_id" readonly="1"/>
                                     <field name="stock_location_id" readonly="1"/>
                                 </group>

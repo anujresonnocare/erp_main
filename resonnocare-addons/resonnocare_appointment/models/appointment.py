@@ -1085,9 +1085,10 @@ class ResonnocareAppointment(models.Model):
                 "name": description,
                 "product_id": product.id,
                 "product_uom_qty": row["qty"],
+                "picking_type_id" : clinic.picking_type.id,
                 "product_uom": product.uom_id.id,
-                "location_id": source_location.id,
-                "location_dest_id": destination_location.id,
+                # "location_id": source_location.id,
+                # "location_dest_id": destination_location.id,
                 "company_id": company.id,
                 # Custom fields on stock.move
                 "is_left_ear": row["is_left_ear"],
