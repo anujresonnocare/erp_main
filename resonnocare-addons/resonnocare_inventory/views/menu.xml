@@ -60,12 +60,23 @@
         sequence="20"/>
 
     <menuitem
+        id="menu_resonnocare_inventory_dispatched_stocks"
+        name="Dispatched Stocks"
+        parent="menu_resonnocare_inventory_scm_sales_root"
+        action="action_resonnocare_dispatched_stock"
+        groups="resonnocare_base.group_resonnocare_super_admin"
+        sequence="20"/>
+
+
+    
+    <menuitem
         id="menu_resonnocare_inventory_goods_in_transit"
         name="Goods in Transit"
         parent="menu_resonnocare_inventory_scm_sales_root"
         action="action_resonnocare_goods_in_transit"
         groups="resonnocare_base.group_resonnocare_super_admin"
         sequence="30"/>
+        
 
     <menuitem
         id="menu_resonnocare_inventory_served_orders"
