@@ -1105,15 +1105,17 @@ class ResonnocareAppointment(models.Model):
 
         supply_picking = self.env["stock.picking"].create({
             "picking_type_id": clinic.picking_type.id,
+            'supply_clinic_id' : clinic.id,
             # "location_id": source_location.id,
             "partner_id": self.patient_id.id,
             # "location_dest_id": destination_location.id,
+            "is_clinic_supply" : True,
             "origin": f"{self.appointment_id or self.display_name}",
             "company_id": company.id,
             "move_ids_without_package": move_vals,
         })
 
-        supply_picking.action_confirm()
+        # supply_picking.action_confirm()
 
         # lot_ids is inverse-only — apply serials after confirm, then reserve
         if serials_by_move_index:

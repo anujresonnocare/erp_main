@@ -55,7 +55,15 @@
                     type="object"
                     string="Acknowledge GRN"
                     class="btn-primary"
-                    invisible="state != 'assigned'"
+                    invisible="state != 'assigned' or group_id != False"
+                />
+
+                <button
+                    name="action_acknowledge_stn"
+                    type="object"
+                    string="Receive From Vendor"
+                    class="btn-primary"
+                    invisible="state != 'assigned' or group_id == False"
                 />
 
                 <button

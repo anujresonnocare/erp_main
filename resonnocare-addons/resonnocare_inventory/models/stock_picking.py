@@ -310,19 +310,19 @@ class StockPicking(models.Model):
                 and picking._is_user_clinic_destination()
             )
 
-    @api.model_create_multi
-    def create(self, vals_list):
-        for vals in vals_list:
-            picking_type = False
-            if vals.get("picking_type_id"):
-                picking_type = self.env["stock.picking.type"].browse(vals["picking_type_id"])
-            code = (
-                vals.get("picking_type_code")
-                or (picking_type.code if picking_type else False)
-            )
-            if code == "internal" and not vals.get("stn_number"):
-                vals["stn_number"] = self.env["ir.sequence"].next_by_code("resonnocare.grn") or self.env["ir.sequence"].next_by_code("resonnocare.stn")
-        return super().create(vals_list)
+    # @api.model_create_multi
+    # def create(self, vals_list):
+    #     for vals in vals_list:
+    #         picking_type = False
+    #         if vals.get("picking_type_id"):
+    #             picking_type = self.env["stock.picking.type"].browse(vals["picking_type_id"])
+    #         code = (
+    #             vals.get("picking_type_code")
+    #             or (picking_type.code if picking_type else False)
+    #         )
+    #         if code == "internal" and not vals.get("stn_number"):
+    #             vals["stn_number"] = self.env["ir.sequence"].next_by_code("resonnocare.grn") or self.env["ir.sequence"].next_by_code("resonnocare.stn")
+    #     return super().create(vals_list)
 
     def button_validate(self):
         for picking in self:
@@ -457,9 +457,10 @@ class StockPicking(models.Model):
         return res
 
     def action_acknowledge_stn(self):
-        for picking in self:
+        for picking in self:   
             picking.sudo().write(
-                {
+                {   
+                    "stn_number" : self.env["ir.sequence"].next_by_code("resonnocare.grn") or self.env["ir.sequence"].next_by_code("resonnocare.stn"),
                     "stn_acknowledged_by_id": self.env.user.id,
                     "stn_acknowledged_on": fields.Datetime.now(),
                 }
@@ -475,7 +476,7 @@ class StockPicking(models.Model):
             if not picking.courier_name or not picking.docket_number:
                 raise UserError(_("Please provide Courier Name and Docket Number before dispatch."))
             self.dispatch_done = True
-        return self.action_assign()
+        return self.button_validate()
 
     def action_goods_returned_to_ho(self):
         """ Validate return picking from Clinic to GIT """
