@@ -13,7 +13,7 @@
                 </group>
             </xpath>
             <!-- Revenue Classification Section -->
-            <xpath expr="//notebook" position="before">
+            <!-- <xpath expr="//notebook" position="before">
                 <group string="Revenue Classification" invisible="move_type not in ('out_invoice','out_refund')">
                     <group>
                         <field name="revenue_mode"/>
@@ -23,7 +23,7 @@
                         <field name="service_category"/>
                     </group>
                 </group>
-            </xpath>
+            </xpath> -->
             <xpath expr="//notebook" position="inside">
                 <page string="Warranty" invisible="move_type not in ('out_invoice','out_refund')">
                     <group>
