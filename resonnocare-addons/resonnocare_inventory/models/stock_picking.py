@@ -510,7 +510,7 @@ class StockPicking(models.Model):
         #     ("location_dest_id", "child_of", clinic.stock_location_id.id),
         # ]
 
-        domain = [('picking_type_id.name', 'ilike', 'Transit To Clinic'),('state','in', ('draft','confirmed','assigned','waiting'))]
+        domain = [('picking_type_id.name', 'ilike', 'Goods In Transit To Clinic'),('state','in', ('draft','confirmed','assigned','waiting'))]
 
         return {
             "type": "ir.actions.act_window",
@@ -559,7 +559,7 @@ class StockPicking(models.Model):
         #     ("stn_acknowledged_by_id", "=", False),
         # ]
 
-        domain = [('picking_type_id.name', 'ilike', 'Transit To Clinic'),("location_dest_id", "child_of", clinic.stock_location_id.id),("stn_acknowledged_by_id", "=", False),('state','in', ('draft','confirmed','assigned','waiting'))]
+        domain = [('picking_type_id.name', 'ilike', 'Goods In Transit To Clinic'),("location_dest_id", "child_of", clinic.stock_location_id.id),("stn_acknowledged_by_id", "=", False),('state','in', ('draft','confirmed','assigned','waiting'))]
 
         return {
             "type": "ir.actions.act_window",
