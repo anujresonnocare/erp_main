@@ -55,7 +55,7 @@
                     type="object"
                     string="Acknowledge GRN"
                     class="btn-primary"
-                    invisible="state != 'assigned' or group_id != False"
+                    invisible="state != 'assigned' or group_id != False or picking_type_code != 'incoming'"
                 />
 
                 <button
@@ -63,7 +63,7 @@
                     type="object"
                     string="Receive From Vendor"
                     class="btn-primary"
-                    invisible="state != 'assigned' or group_id == False"
+                    invisible="state != 'assigned' or group_id == False  or picking_type_code != 'incoming'"
                 />
 
                 <button
