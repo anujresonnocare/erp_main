@@ -6,10 +6,11 @@
         <field name="groups_id" eval="[(5, 0, 0)]"/>
         <field name="arch" type="xml">
             <xpath expr="//sheet//div[@name='button_box']" position="inside">
-                <button name="action_open_discount_requests" invisible="appointment_sale_type == 'service'" type="object" class="oe_stat_button" icon="fa-percent">
+                <button name="action_open_discount_requests"  type="object" class="oe_stat_button" icon="fa-percent">
                     <field name="discount_approval_request_count" widget="statinfo" string="Discount Requests"/>
                 </button>
-                <button name="action_open_advance_requests" invisible="appointment_sale_type == 'service'" type="object" class="oe_stat_button" icon="fa-inr">
+                <!-- invisible="appointment_sale_type == 'service'" -->
+                <button name="action_open_advance_requests"  type="object" class="oe_stat_button" icon="fa-inr">
                     <field name="advance_approval_request_count" widget="statinfo" string="Min Advance Requests"/>
                 </button>
             </xpath>
