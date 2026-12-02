@@ -287,7 +287,7 @@ class ResonnocareFinalInvoice(models.Model):
             "sale_order_id": sale.id,
             "partner_id" : sale.partner_id.id,
             "company_id" :sale.company_id.id,
-            "clinic_id" :sale.supply_clinic_id.id,
+            "clinic_id" :sale.clinic_id.id,
             "name": final_doc_name or "/",
             "invoice_date": fields.Date.today(),
             "customer_name": sale.partner_id.display_name or "",

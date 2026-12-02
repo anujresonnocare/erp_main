@@ -48,14 +48,14 @@
                     type="object"
                     string="Mark Dispatched"
                     class="btn-primary"
-                    invisible="picking_type_code != 'internal' or not is_clinic_supply or dispatch_done or state in ('done','cancel')"
+                    invisible="picking_type_code != 'internal'  or dispatch_done or group_id != False or state in ('done','cancel')"
                 />
                 <button
                     name="action_acknowledge_stn"
                     type="object"
                     string="Acknowledge GRN"
                     class="btn-primary"
-                    invisible="state != 'assigned' or group_id != False or picking_type_code != 'internal'"
+                    invisible="not is_clinic_supply or group_id == False or picking_type_code != 'internal' or state in ('done','cancel')"
                 />
 
                 <button
@@ -63,7 +63,7 @@
                     type="object"
                     string="Receive From Vendor"
                     class="btn-primary"
-                    invisible="state != 'assigned' or group_id == False  or picking_type_code != 'incoming'"
+                    invisible="state != 'assigned' or group_id == False  or picking_type_code != 'incoming' or state in ('done','cancel')"
                 />
 
                 <button
