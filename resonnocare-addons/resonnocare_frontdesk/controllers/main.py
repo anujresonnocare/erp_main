@@ -88,7 +88,7 @@ class AdvanceApprovalController(http.Controller):
             
             # Redirect to the exact URL format you provided
             # Format: /{app_name}/action-{action_id}/{record_id}
-            return request.redirect(f'/resonnocare/action-928/{record.id}')
+            return request.redirect(f'/resonnocare/action-953/{record.id}')
                 
         except AccessError as e:
             return request.render('resonnocare_frontdesk.error_403_template', {'message': str(e)})
@@ -107,7 +107,7 @@ class AdvanceApprovalController(http.Controller):
                 record.with_user(request.env.user).action_reject()
             
             # Redirect to the exact URL format you provided
-            return request.redirect(f'/resonnocare/action-928/{record.id}')
+            return request.redirect(f'/resonnocare/action-953/{record.id}')
                 
         except AccessError as e:
             return request.render('resonnocare_frontdesk.error_403_template', {'message': str(e)})
