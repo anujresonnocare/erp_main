@@ -469,8 +469,8 @@ class StockPicking(models.Model):
 
     def action_mark_dispatched(self):
         for picking in self:
-            if picking.picking_type_code != "internal" or not picking.is_clinic_supply:
-                raise UserError(_("Dispatch is available only for clinic supply transfers."))
+            # if picking.picking_type_code != "internal" or not picking.is_clinic_supply:
+            #     raise UserError(_("Dispatch is available only for clinic supply transfers."))
             if picking.state in ("done", "cancel"):
                 raise UserError(_("Only open transfers can be marked as dispatched."))
             if not picking.courier_name or not picking.docket_number:
