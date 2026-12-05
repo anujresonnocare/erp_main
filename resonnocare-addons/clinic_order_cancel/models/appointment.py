@@ -43,6 +43,18 @@ class SaleOrder(models.Model):
         readonly=True
     )
 
+
+    def action_confirm(self):
+        # If we are creating a return and we already have the pickings linked, skip procurement
+        if self.is_return_order and self.env.context.get('skip_procurement'):
+            # We confirm the state manually without triggering the stock rule (procurement)
+            self.write({'state': 'sale'})
+            # Trigger standard confirm emails/actions if needed
+            self._action_confirm()
+            return True
+            
+        return super(SaleOrder, self).action_confirm()
+
 class AccountMove(models.Model):
     _inherit = 'account.move'
     
@@ -921,7 +933,7 @@ class ResonnocareAppointment(models.Model):
                 raise UserError(f"Failed to cancel sale order: {str(e)}")
     
     def _create_return_sale_order(self):
-        """Create a negative sale order for the return"""
+        """Create a negative sale order for the return (Draft state only)"""
         if not self.sale_order_id:
             return False
             
@@ -950,18 +962,15 @@ class ResonnocareAppointment(models.Model):
                     'discount': line.discount,
                 })
 
-        # Note: We do NOT confirm it here anymore. 
-        # It is better to confirm it after the picking is linked and validated.
-        return_so.action_confirm()
-        _logger.info(f"Return sale order {return_so.name} created")
+        # DO NOT CONFIRM HERE. We confirm it later.
+        _logger.info(f"Return sale order {return_so.name} created in Draft state")
         
         return return_so
     
 
-    def _create_clinic_return_picking(self, original_picking, return_so):
+    def _create_clinic_return_picking(self, original_picking, return_so, wizard_selections):
         """
-        Creates a return picking from Clinic to HO using the same route,
-        after the product has been received from the patient.
+        Creates a return picking from Clinic to HO using the same route.
         """
         # 1. Create the Return Wizard for the Clinic delivery
         return_wizard = self.env['stock.return.picking'].with_context(
@@ -971,14 +980,19 @@ class ResonnocareAppointment(models.Model):
             'picking_id': original_picking.id,
         })
         
-        # 2. Set quantities to return all items
+        # 2. Set quantities STRICTLY BASED ON USER SELECTION
+        valid_moves = False
         for line in return_wizard.product_return_moves:
-            if line.move_id and line.move_id.product_uom_qty > 0:
-                line.quantity = line.move_id.product_uom_qty
+            if line.product_id.id in wizard_selections:
+                line.quantity = wizard_selections[line.product_id.id]
                 line.to_refund = True
+                valid_moves = True
+            else:
+                line.quantity = 0.0
+                line.to_refund = False
         
-        if not return_wizard.product_return_moves:
-            _logger.warning(f"No returnable products found in clinic picking {original_picking.name}")
+        if not valid_moves:
+            _logger.warning(f"No selected products found to return for clinic picking {original_picking.name}")
             return False
             
         # 3. Process the return wizard
@@ -992,7 +1006,6 @@ class ResonnocareAppointment(models.Model):
         # 4. Link to the return Sale Order
         clinic_return_picking.write({
             'sale_id': return_so.id,
-            # You might want to update origin to reflect the cancellation
             'origin': f"Clinic Return for {self.sale_order_id.name} (Cancellation)"
         })
         
@@ -1002,18 +1015,21 @@ class ResonnocareAppointment(models.Model):
         # 6. Force reservation (assign stock from clinic)
         clinic_return_picking.action_assign()
         
-        # 7. Assign Serial Numbers (Lot IDs) from the original clinic delivery
-        # We do this AFTER action_assign() to ensure move lines exist
+        # 7. Assign Serial Numbers
+        # (Insert your existing serial assignment code here, unchanged)
+        # ...
         serial_map = {}
         for move_line in original_picking.move_line_ids:
             if move_line.lot_id and move_line.product_id:
                 product_id = move_line.product_id.id
                 lot_name = move_line.lot_id.name
-                qty = move_line.qty_done or move_line.quantity or 0.0
-                
-                if product_id not in serial_map:
-                    serial_map[product_id] = []
-                serial_map[product_id].extend([lot_name] * int(qty))
+                needed_qty = wizard_selections.get(product_id, 0)
+                if needed_qty > 0:
+                    if product_id not in serial_map:
+                        serial_map[product_id] = []
+                    current_mapped = len(serial_map[product_id])
+                    if current_mapped < needed_qty:
+                        serial_map[product_id].append(lot_name)
                 
         if serial_map:
             local_serial_map = {k: list(v) for k, v in serial_map.items()}
@@ -1021,27 +1037,10 @@ class ResonnocareAppointment(models.Model):
                 product_id = move_line.product_id.id
                 if product_id in local_serial_map and local_serial_map[product_id]:
                     lot_name = local_serial_map[product_id].pop(0)
-                    
-                    lot = self.env['stock.lot'].search([
-                        ('product_id', '=', product_id),
-                        ('name', '=', lot_name)
-                    ], limit=1)
-                    
+                    lot = self.env['stock.lot'].search([('product_id', '=', product_id), ('name', '=', lot_name)], limit=1)
                     if lot:
                         qty_field = 'qty_done' if 'qty_done' in move_line._fields else 'quantity'
-                        move_line.write({
-                            'lot_id': lot.id,
-                            qty_field: 1.0,
-                        })
-        
-        # 8. DO NOT VALIDATE. Leave it in Assigned state for the clinic to dispatch.
-        # If you want to auto-validate, uncomment the block below.
-        # for move in clinic_return_picking.move_ids:
-        #     qty_field = 'quantity_done' if 'quantity_done' in move._fields else 'quantity'
-        #     if not getattr(move, qty_field, 0.0):
-        #         move.write({qty_field: move.product_uom_qty})
-        #         
-        # clinic_return_picking.button_validate()
+                        move_line.write({'lot_id': lot.id, qty_field: 1.0})
         
         _logger.info(f"Clinic return picking {clinic_return_picking.name} created via original route.")
         return clinic_return_picking
@@ -1396,19 +1395,20 @@ class StockReturnPicking(models.TransientModel):
     _inherit = 'stock.return.picking'
 
     def action_create_returns(self):
-        # Execute standard Odoo return creation (Customer -> Clinic)
+        # 1. Capture user selections
+        wizard_selections = {}
+        for line in self.product_return_moves:
+            if line.quantity > 0:
+                wizard_selections[line.product_id.id] = line.quantity
+
+        # 2. Execute standard Odoo return creation (Customer -> Clinic)
         res = super(StockReturnPicking, self).action_create_returns()
         
         if res and res.get('res_id'):
-            # The return picking to the clinic is created
             customer_return_picking = self.env['stock.picking'].browse(res['res_id'])
-            
-            # Find the linked cancellation appointment
-            # We can find it via the sale order
             sale_order = customer_return_picking.sale_id or self.env['sale.order'].search([('name', '=', customer_return_picking.origin)], limit=1)
             
             if sale_order:
-                # Find the cancellation appointment linked to this sale order
                 cancellation_app = self.env['resonnocare.appointment'].search([
                     ('sale_order_id', '=', sale_order.id),
                     ('appointment_type_id.name', '=', 'Order Cancel')
@@ -1417,28 +1417,28 @@ class StockReturnPicking(models.TransientModel):
                 if cancellation_app and cancellation_app.original_appointment_id:
                     original_app = cancellation_app.original_appointment_id
                     
-                    # 1. Create the Return Sale Order
+                    # 3. Create the Return Sale Order (Draft state)
                     return_so = original_app._create_return_sale_order()
                     cancellation_app.return_order_id = return_so.id
                     
                     # Link the new customer return picking to the return SO
                     customer_return_picking.write({'sale_id': return_so.id})
                     
-                    # 2. Create the Clinic to HO Return Picking 
-                    # (This waits in Draft/Confirmed state for when the clinic receives it)
-                    original_picking = self.picking_id # The original HO->Clinic picking
-                    
+                    # 4. Create the Clinic to HO Return Picking
+                    original_picking = self.picking_id 
                     if original_picking and original_picking.location_dest_id.usage == 'internal':
-                        original_app._create_clinic_return_picking(original_picking, return_so)
+                        original_app._create_clinic_return_picking(original_picking, return_so, wizard_selections)
                     
-                    # 3. Finalize the cancellation
+                    # 5. NOW Confirm the Sale Order, preventing automatic delivery generation
+                    # We use a context to tell Odoo not to procure stock since we manually made the return pickings.
+                    return_so.with_context(skip_procurement=True).action_confirm()
+                    
+                    # 6. Finalize the cancellation
                     action = original_app._finalize_cancellation(cancellation_app)
                     
-                    # Override the return action to go back to the cancellation appointment
                     return action
         
         return res
-
 
 class AccountMove(models.Model):
     _inherit = 'account.move'
