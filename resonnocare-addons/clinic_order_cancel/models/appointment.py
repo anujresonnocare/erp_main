@@ -850,7 +850,7 @@ class ResonnocareAppointment(models.Model):
             original._create_return_order()
             
             # Step 2: Generate credit notes for all invoices
-            original._create_credit_notes()
+            # original._create_credit_notes()
             
             # Step 3: Cancel the sale order (after return is created)
             original._cancel_sale_order()
@@ -863,8 +863,8 @@ class ResonnocareAppointment(models.Model):
             self.return_order_id = original.return_order_id.id
             
             # Link credit note
-            if original.credit_note_id:
-                self.credit_note_id = original.credit_note_id.id
+            # if original.credit_note_id:
+            #     self.credit_note_id = original.credit_note_id.id
             
             self.cancellation_amount = original.cancellation_amount
             
@@ -907,7 +907,9 @@ class ResonnocareAppointment(models.Model):
             return
             
         # Get done pickings from the sale order
-        pickings = self.sale_order_id.picking_ids.filtered(lambda p: p.state == 'done')
+        pickings = self.sale_order_id.picking_ids.filtered(
+            lambda p: p.state == 'done' and p.picking_type_code == 'outgoing'
+        )
         
         if not pickings:
             _logger.warning("No delivered pickings found for return")
@@ -916,19 +918,25 @@ class ResonnocareAppointment(models.Model):
         try:
             return_picking_ids = []
             
+            # Step 1: Create the Return Sale Order FIRST so we have its ID
+            return_so = self._create_return_sale_order()
+            self.return_order_id = return_so.id
+            
             # For each delivered picking, create a return
             for picking in pickings:
-                # Get the serial numbers from the original delivery
+                # 1. Build a robust serial map from the original delivery
                 serial_map = {}
                 for move_line in picking.move_line_ids:
                     if move_line.lot_id and move_line.product_id:
-                        key = move_line.product_id.id
-                        if key not in serial_map:
-                            serial_map[key] = []
-                        if move_line.lot_id.name not in serial_map[key]:
-                            serial_map[key].append(move_line.lot_id.name)
+                        product_id = move_line.product_id.id
+                        lot_name = move_line.lot_id.name
+                        qty = move_line.qty_done or move_line.quantity or 0.0
+                        
+                        if product_id not in serial_map:
+                            serial_map[product_id] = []
+                        serial_map[product_id].extend([lot_name] * int(qty))
                 
-                # Create return wizard
+                # 2. Create the return wizard
                 return_wizard = self.env['stock.return.picking'].with_context(
                     active_id=picking.id,
                     active_model='stock.picking'
@@ -936,56 +944,70 @@ class ResonnocareAppointment(models.Model):
                     'picking_id': picking.id,
                 })
                 
-                # Set return quantities for all move lines
+                # 3. Set return quantities
                 for line in return_wizard.product_return_moves:
                     if line.move_id and line.move_id.product_uom_qty > 0:
                         line.quantity = line.move_id.product_uom_qty
                         line.to_refund = True
                 
-                # Process the return if there are any moves
+                # 4. Process the return
                 if return_wizard.product_return_moves:
                     result = return_wizard.action_create_returns()
                     
                     if result and 'res_id' in result:
                         return_picking = self.env['stock.picking'].browse(result['res_id'])
                         
-                        # Now assign serial numbers to the return picking move lines
+                        # ========================================================
+                        # FIX: LINK THE RETURN PICKING TO THE NEW RETURN SALE ORDER
+                        # ========================================================
+                        return_picking.write({
+                            'sale_id': return_so.id, # Link to the new Return SO
+                        })
+                        
+                        # 5. Force move lines to be generated BEFORE assigning lots
+                        return_picking.action_confirm()
+                        return_picking.action_assign()
+                        
+                        # 6. Assign serial numbers to return move lines
                         if serial_map:
+                            local_serial_map = {k: list(v) for k, v in serial_map.items()}
+                            
                             for move_line in return_picking.move_line_ids:
                                 product_id = move_line.product_id.id
-                                if product_id in serial_map and serial_map[product_id]:
-                                    # Find the lot/serial record
-                                    lot_name = serial_map[product_id][0]
+                                if product_id in local_serial_map and local_serial_map[product_id]:
+                                    lot_name = local_serial_map[product_id].pop(0)
+                                    
                                     lot = self.env['stock.lot'].search([
                                         ('product_id', '=', product_id),
                                         ('name', '=', lot_name)
                                     ], limit=1)
+                                    
                                     if lot:
-                                        move_line.lot_id = lot.id
-                                        # Remove used serial from map
-                                        serial_map[product_id].pop(0)
-                                        if not serial_map[product_id]:
-                                            del serial_map[product_id]
+                                        qty_field = 'qty_done' if 'qty_done' in move_line._fields else 'quantity'
+                                        move_line.write({
+                                            'lot_id': lot.id,
+                                            qty_field: 1.0,
+                                        })
                                         _logger.info(f"Assigned serial {lot_name} to return move line")
                         
-                        return_picking.action_confirm()
-                        return_picking.action_assign()
+                        # 7. Validate the return picking
+                        for move in return_picking.move_ids:
+                            qty_field = 'quantity_done' if 'quantity_done' in move._fields else 'quantity'
+                            if not getattr(move, qty_field, 0.0):
+                                move.write({qty_field: move.product_uom_qty})
+                                
                         return_picking.button_validate()
                         return_picking_ids.append(return_picking.id)
                         
-                        _logger.info(f"Return picking {return_picking.name} created successfully")
-                    else:
-                        _logger.warning(f"No return pickings created for picking {picking.name}")
-                else:
-                    _logger.warning(f"No returnable products found in picking {picking.name}")
+                        _logger.info(f"Return picking {return_picking.name} linked to SO {return_so.name} and validated.")
             
             if return_picking_ids:
-                # Create return sale order
-                self._create_return_sale_order()
                 self.cancellation_status = 'return_created'
                 _logger.info(f"Return order created successfully for sale {self.sale_order_id.name}")
             else:
                 _logger.warning("No return pickings were created")
+                # If no pickings were created (e.g. no stock delivered yet), we might want to cancel the return SO
+                return_so.action_cancel()
                 
         except Exception as e:
             _logger.error(f"Failed to create return: {str(e)}")
@@ -994,7 +1016,7 @@ class ResonnocareAppointment(models.Model):
     def _create_return_sale_order(self):
         """Create a negative sale order for the return"""
         if not self.sale_order_id:
-            return
+            return False
             
         # Create a return sale order
         return_so = self.env['sale.order'].create({
@@ -1004,8 +1026,8 @@ class ResonnocareAppointment(models.Model):
             'client_order_ref': f"Return for {self.sale_order_id.name}",
             'origin': self.sale_order_id.name,
             'clinic_id': self.clinic_id.id if self.clinic_id else False,
-            'is_return_order': True,  # ADD THIS
-            'original_sale_order_id': self.sale_order_id.id,  # ADD THIS
+            'is_return_order': True,  
+            'original_sale_order_id': self.sale_order_id.id,  
         })
         
         # Add negative order lines for returned products
@@ -1021,9 +1043,101 @@ class ResonnocareAppointment(models.Model):
                     'discount': line.discount,
                 })
         
-        self.return_order_id = return_so.id
+        # Note: We do NOT confirm it here anymore. 
+        # It is better to confirm it after the picking is linked and validated.
         return_so.action_confirm()
         _logger.info(f"Return sale order {return_so.name} created")
+        
+        return return_so
+    
+
+    def _create_clinic_return_picking(self, original_picking, return_so):
+        """
+        Creates a return picking from Clinic to HO using the same route,
+        after the product has been received from the patient.
+        """
+        # 1. Create the Return Wizard for the Clinic delivery
+        return_wizard = self.env['stock.return.picking'].with_context(
+            active_id=original_picking.id,
+            active_model='stock.picking'
+        ).create({
+            'picking_id': original_picking.id,
+        })
+        
+        # 2. Set quantities to return all items
+        for line in return_wizard.product_return_moves:
+            if line.move_id and line.move_id.product_uom_qty > 0:
+                line.quantity = line.move_id.product_uom_qty
+                line.to_refund = True
+        
+        if not return_wizard.product_return_moves:
+            _logger.warning(f"No returnable products found in clinic picking {original_picking.name}")
+            return False
+            
+        # 3. Process the return wizard
+        result = return_wizard.action_create_returns()
+        if not result or 'res_id' not in result:
+            _logger.warning(f"Failed to create clinic return picking from {original_picking.name}")
+            return False
+            
+        clinic_return_picking = self.env['stock.picking'].browse(result['res_id'])
+        
+        # 4. Link to the return Sale Order
+        clinic_return_picking.write({
+            'sale_id': return_so.id,
+            # You might want to update origin to reflect the cancellation
+            'origin': f"Clinic Return for {self.sale_order_id.name} (Cancellation)"
+        })
+        
+        # 5. Confirm the picking (this routes it via GIT if your route is set up)
+        clinic_return_picking.action_confirm()
+        
+        # 6. Force reservation (assign stock from clinic)
+        clinic_return_picking.action_assign()
+        
+        # 7. Assign Serial Numbers (Lot IDs) from the original clinic delivery
+        # We do this AFTER action_assign() to ensure move lines exist
+        serial_map = {}
+        for move_line in original_picking.move_line_ids:
+            if move_line.lot_id and move_line.product_id:
+                product_id = move_line.product_id.id
+                lot_name = move_line.lot_id.name
+                qty = move_line.qty_done or move_line.quantity or 0.0
+                
+                if product_id not in serial_map:
+                    serial_map[product_id] = []
+                serial_map[product_id].extend([lot_name] * int(qty))
+                
+        if serial_map:
+            local_serial_map = {k: list(v) for k, v in serial_map.items()}
+            for move_line in clinic_return_picking.move_line_ids:
+                product_id = move_line.product_id.id
+                if product_id in local_serial_map and local_serial_map[product_id]:
+                    lot_name = local_serial_map[product_id].pop(0)
+                    
+                    lot = self.env['stock.lot'].search([
+                        ('product_id', '=', product_id),
+                        ('name', '=', lot_name)
+                    ], limit=1)
+                    
+                    if lot:
+                        qty_field = 'qty_done' if 'qty_done' in move_line._fields else 'quantity'
+                        move_line.write({
+                            'lot_id': lot.id,
+                            qty_field: 1.0,
+                        })
+        
+        # 8. Validate the clinic return picking
+        # (This will move the stock from Clinic stock to GIT, then GIT to HO)
+        for move in clinic_return_picking.move_ids:
+            qty_field = 'quantity_done' if 'quantity_done' in move._fields else 'quantity'
+            if not getattr(move, qty_field, 0.0):
+                move.write({qty_field: move.product_uom_qty})
+                
+        clinic_return_picking.button_validate()
+        
+        _logger.info(f"Clinic return picking {clinic_return_picking.name} created and validated via original route.")
+        return clinic_return_picking
     
     def _create_credit_notes(self):
         """Generate credit notes for all posted invoices"""
