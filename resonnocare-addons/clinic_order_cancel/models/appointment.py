@@ -830,7 +830,7 @@ class ResonnocareAppointment(models.Model):
     # PROCESS CANCELLATION
     # ========================================
     def action_process_cancellation(self):
-        """Process the cancellation from the Order Cancel appointment"""
+        """Process the cancellation and open Return Wizard"""
         self.ensure_one()
         
         if self.appointment_type_id.name != 'Order Cancel':
@@ -843,46 +843,65 @@ class ResonnocareAppointment(models.Model):
             raise ValidationError("No original appointment linked to this cancellation.")
         
         original = self.original_appointment_id
+        original._fetch_and_link_invoices()
         
-        try:
-            original._fetch_and_link_invoices()
-            # Step 1: Create return order FIRST (before cancelling sale order)
-            original._create_return_order()
+        # Check for deliveries that need to be returned
+        pickings_to_return = original.sale_order_id.picking_ids.filtered(
+            lambda p: p.state == 'done' and p.picking_type_code == 'outgoing'
+        )
+        
+        if pickings_to_return:
+            # We open the return wizard for the latest delivery
+            # The context 'default_picking_id' pre-selects the picking for the user
+            return {
+                'type': 'ir.actions.act_window',
+                'name': 'Return Transfer',
+                'res_model': 'stock.return.picking',
+                'view_mode': 'form',
+                'target': 'new',
+                'context': {
+                    'active_id': pickings_to_return[-1].id, # Takes the most recent delivery
+                    'active_model': 'stock.picking',
+                }
+            }
+        
+        # If no pickings to return, proceed to finish cancellation
+        return original._finalize_cancellation(self)
+    
+    def _finalize_cancellation(self, cancellation_app):
+        """Finishes the cancellation process after returns are handled"""
+        self.ensure_one()
+        original = self
+        
+        # Handle SCM and POs (from previous requirement)
+        # original._handle_scm_cancellation() 
+        
+        # Cancel the Sale Order
+        original._cancel_sale_order()
+        
+        # Mark cancellation as processed
+        cancellation_app.cancellation_processed = True
+        cancellation_app.cancellation_status = 'completed'
+        cancellation_app.cancellation_date = fields.Datetime.now()
+        cancellation_app.sale_order_id = original.sale_order_id.id
+        
+        if original.return_order_id:
+            cancellation_app.return_order_id = original.return_order_id.id
             
-            # Step 2: Generate credit notes for all invoices
-            # original._create_credit_notes()
-            
-            # Step 3: Cancel the sale order (after return is created)
-            original._cancel_sale_order()
-            
-            # Step 4: Mark this cancellation as processed
-            self.cancellation_processed = True
-            self.cancellation_status = 'completed'
-            self.cancellation_date = fields.Datetime.now()
-            self.sale_order_id = original.sale_order_id.id
-            self.return_order_id = original.return_order_id.id
-            
-            # Link credit note
-            # if original.credit_note_id:
-            #     self.credit_note_id = original.credit_note_id.id
-            
-            self.cancellation_amount = original.cancellation_amount
-            
-            # Step 5: Mark original as cancelled
-            original.status = 'cancelled'
-            
-            _logger.info(
-                f"Cancellation processed for appointment {self.id}: "
-                f"Original: {original.appointment_id or original.name}, "
-                f"Sale Order: {original.sale_order_id.name if original.sale_order_id else 'N/A'}, "
-                f"Return Order: {self.return_order_id.name if self.return_order_id else 'N/A'}, "
-                f"Credit Note: {self.credit_note_id.name if self.credit_note_id else 'N/A'}"
-            )
-            
-        except Exception as e:
-            _logger.error(f"Error processing cancellation: {str(e)}")
-            self.cancellation_status = 'failed'
-            raise UserError(f"Cancellation failed: {str(e)}")
+        cancellation_app.cancellation_amount = original.cancellation_amount
+        
+        # Mark original as cancelled
+        original.status = 'cancelled'
+        
+        # Return an action to show the cancellation appointment form
+        return {
+            'type': 'ir.actions.act_window',
+            'name': 'Cancellation Appointment',
+            'res_model': 'resonnocare.appointment',
+            'view_mode': 'form',
+            'res_id': cancellation_app.id,
+            'target': 'current',
+        }
     
     # ========================================
     # CANCELLATION HELPER METHODS
@@ -900,118 +919,6 @@ class ResonnocareAppointment(models.Model):
                 _logger.info(f"Sale order {self.sale_order_id.name} cancelled successfully")
             except Exception as e:
                 raise UserError(f"Failed to cancel sale order: {str(e)}")
-    
-    def _create_return_order(self):
-        """Create a return order for delivered products with serial numbers"""
-        if not self.sale_order_id:
-            return
-            
-        # Get done pickings from the sale order
-        pickings = self.sale_order_id.picking_ids.filtered(
-            lambda p: p.state == 'done' and p.picking_type_code == 'outgoing'
-        )
-        
-        if not pickings:
-            _logger.warning("No delivered pickings found for return")
-            return
-            
-        try:
-            return_picking_ids = []
-            
-            # Step 1: Create the Return Sale Order FIRST so we have its ID
-            return_so = self._create_return_sale_order()
-            self.return_order_id = return_so.id
-            
-            # For each delivered picking, create a return
-            for picking in pickings:
-                # 1. Build a robust serial map from the original delivery
-                serial_map = {}
-                for move_line in picking.move_line_ids:
-                    if move_line.lot_id and move_line.product_id:
-                        product_id = move_line.product_id.id
-                        lot_name = move_line.lot_id.name
-                        qty = move_line.qty_done or move_line.quantity or 0.0
-                        
-                        if product_id not in serial_map:
-                            serial_map[product_id] = []
-                        serial_map[product_id].extend([lot_name] * int(qty))
-                
-                # 2. Create the return wizard
-                return_wizard = self.env['stock.return.picking'].with_context(
-                    active_id=picking.id,
-                    active_model='stock.picking'
-                ).create({
-                    'picking_id': picking.id,
-                })
-                
-                # 3. Set return quantities
-                for line in return_wizard.product_return_moves:
-                    if line.move_id and line.move_id.product_uom_qty > 0:
-                        line.quantity = line.move_id.product_uom_qty
-                        line.to_refund = True
-                
-                # 4. Process the return
-                if return_wizard.product_return_moves:
-                    result = return_wizard.action_create_returns()
-                    
-                    if result and 'res_id' in result:
-                        return_picking = self.env['stock.picking'].browse(result['res_id'])
-                        
-                        # ========================================================
-                        # FIX: LINK THE RETURN PICKING TO THE NEW RETURN SALE ORDER
-                        # ========================================================
-                        return_picking.write({
-                            'sale_id': return_so.id, # Link to the new Return SO
-                        })
-                        
-                        # 5. Force move lines to be generated BEFORE assigning lots
-                        return_picking.action_confirm()
-                        return_picking.action_assign()
-                        
-                        # 6. Assign serial numbers to return move lines
-                        if serial_map:
-                            local_serial_map = {k: list(v) for k, v in serial_map.items()}
-                            
-                            for move_line in return_picking.move_line_ids:
-                                product_id = move_line.product_id.id
-                                if product_id in local_serial_map and local_serial_map[product_id]:
-                                    lot_name = local_serial_map[product_id].pop(0)
-                                    
-                                    lot = self.env['stock.lot'].search([
-                                        ('product_id', '=', product_id),
-                                        ('name', '=', lot_name)
-                                    ], limit=1)
-                                    
-                                    if lot:
-                                        qty_field = 'qty_done' if 'qty_done' in move_line._fields else 'quantity'
-                                        move_line.write({
-                                            'lot_id': lot.id,
-                                            qty_field: 1.0,
-                                        })
-                                        _logger.info(f"Assigned serial {lot_name} to return move line")
-                        
-                        # 7. Validate the return picking
-                        for move in return_picking.move_ids:
-                            qty_field = 'quantity_done' if 'quantity_done' in move._fields else 'quantity'
-                            if not getattr(move, qty_field, 0.0):
-                                move.write({qty_field: move.product_uom_qty})
-                                
-                        return_picking.button_validate()
-                        return_picking_ids.append(return_picking.id)
-                        
-                        _logger.info(f"Return picking {return_picking.name} linked to SO {return_so.name} and validated.")
-            
-            if return_picking_ids:
-                self.cancellation_status = 'return_created'
-                _logger.info(f"Return order created successfully for sale {self.sale_order_id.name}")
-            else:
-                _logger.warning("No return pickings were created")
-                # If no pickings were created (e.g. no stock delivered yet), we might want to cancel the return SO
-                return_so.action_cancel()
-                
-        except Exception as e:
-            _logger.error(f"Failed to create return: {str(e)}")
-            raise UserError(f"Failed to create return order: {str(e)}")
     
     def _create_return_sale_order(self):
         """Create a negative sale order for the return"""
@@ -1042,7 +949,7 @@ class ResonnocareAppointment(models.Model):
                     'tax_id': [(6, 0, line.tax_id.ids)],
                     'discount': line.discount,
                 })
-        
+
         # Note: We do NOT confirm it here anymore. 
         # It is better to confirm it after the picking is linked and validated.
         return_so.action_confirm()
@@ -1127,16 +1034,16 @@ class ResonnocareAppointment(models.Model):
                             qty_field: 1.0,
                         })
         
-        # 8. Validate the clinic return picking
-        # (This will move the stock from Clinic stock to GIT, then GIT to HO)
-        for move in clinic_return_picking.move_ids:
-            qty_field = 'quantity_done' if 'quantity_done' in move._fields else 'quantity'
-            if not getattr(move, qty_field, 0.0):
-                move.write({qty_field: move.product_uom_qty})
-                
-        clinic_return_picking.button_validate()
+        # 8. DO NOT VALIDATE. Leave it in Assigned state for the clinic to dispatch.
+        # If you want to auto-validate, uncomment the block below.
+        # for move in clinic_return_picking.move_ids:
+        #     qty_field = 'quantity_done' if 'quantity_done' in move._fields else 'quantity'
+        #     if not getattr(move, qty_field, 0.0):
+        #         move.write({qty_field: move.product_uom_qty})
+        #         
+        # clinic_return_picking.button_validate()
         
-        _logger.info(f"Clinic return picking {clinic_return_picking.name} created and validated via original route.")
+        _logger.info(f"Clinic return picking {clinic_return_picking.name} created via original route.")
         return clinic_return_picking
     
     def _create_credit_notes(self):
@@ -1485,6 +1392,54 @@ class ResonnocareAppointment(models.Model):
         _logger.info(f"Linked {len(invoices)} invoices to appointment {self.id}")
 
 
+class StockReturnPicking(models.TransientModel):
+    _inherit = 'stock.return.picking'
+
+    def action_create_returns(self):
+        # Execute standard Odoo return creation (Customer -> Clinic)
+        res = super(StockReturnPicking, self).action_create_returns()
+        
+        if res and res.get('res_id'):
+            # The return picking to the clinic is created
+            customer_return_picking = self.env['stock.picking'].browse(res['res_id'])
+            
+            # Find the linked cancellation appointment
+            # We can find it via the sale order
+            sale_order = customer_return_picking.sale_id or self.env['sale.order'].search([('name', '=', customer_return_picking.origin)], limit=1)
+            
+            if sale_order:
+                # Find the cancellation appointment linked to this sale order
+                cancellation_app = self.env['resonnocare.appointment'].search([
+                    ('sale_order_id', '=', sale_order.id),
+                    ('appointment_type_id.name', '=', 'Order Cancel')
+                ], limit=1)
+                
+                if cancellation_app and cancellation_app.original_appointment_id:
+                    original_app = cancellation_app.original_appointment_id
+                    
+                    # 1. Create the Return Sale Order
+                    return_so = original_app._create_return_sale_order()
+                    cancellation_app.return_order_id = return_so.id
+                    
+                    # Link the new customer return picking to the return SO
+                    customer_return_picking.write({'sale_id': return_so.id})
+                    
+                    # 2. Create the Clinic to HO Return Picking 
+                    # (This waits in Draft/Confirmed state for when the clinic receives it)
+                    original_picking = self.picking_id # The original HO->Clinic picking
+                    
+                    if original_picking and original_picking.location_dest_id.usage == 'internal':
+                        original_app._create_clinic_return_picking(original_picking, return_so)
+                    
+                    # 3. Finalize the cancellation
+                    action = original_app._finalize_cancellation(cancellation_app)
+                    
+                    # Override the return action to go back to the cancellation appointment
+                    return action
+        
+        return res
+
+
 class AccountMove(models.Model):
     _inherit = 'account.move'
     
@@ -1674,4 +1629,4 @@ class ResonnocareExchangeWizardLine(models.TransientModel):
     def _onchange_product_id(self):
         """Set default price from product"""
         if self.product_id:
-            self.price_unit = self.product_id.lst_price    
+            self.price_unit = self.product_id.lst_price
