@@ -183,6 +183,12 @@
                     class="btn-primary"
                     invisible="appointment_type_id.name != 'Order Cancel' or cancellation_processed == True or not original_appointment_id"
                     confirm="Are you sure you want to process this cancellation? This will open the return wizard."/>
+
+                 <button name="action_clinic_to_transit_return" 
+                string="Return: Clinic to HO" 
+                type="object" 
+                class="btn-primary"
+                confirm="This will create a transfer from the Clinic to Goods In Transit. Once the clinic validates it, it will automatically route to HO. Continue?"/>    
             </xpath>
 
 

@@ -1450,6 +1450,105 @@ class AccountMove(models.Model):
     )
 
 
+    def action_clinic_to_transit_return(self):
+        """Creates a picking from Clinic to GIT, which will then push to HO"""
+        self.ensure_one()
+        
+        if not self.original_appointment_id:
+            raise ValidationError("This action can only be done from a cancellation appointment.")
+            
+        original = self.original_appointment_id
+        
+        # 1. Find the original delivery to the Clinic
+        original_picking = original.sale_order_id.picking_ids.filtered(
+            lambda p: p.state == 'done' and p.picking_type_code == 'internal' # Or 'outgoing' depending on your setup
+        )[:1]
+        
+        if not original_picking:
+            # Fallback to any done picking
+            original_picking = original.sale_order_id.picking_ids.filtered(lambda p: p.state == 'done')[:1]
+            
+        if not original_picking:
+            raise UserError("No completed delivery found to base the return on.")
+            
+        # 2. Get Locations
+        clinic_location = original_picking.location_dest_id 
+        transit_location = self.env['stock.location'].search([
+            ('name', 'ilike', 'Goods In Transit'),
+            ('usage', '=', 'transit')
+        ], limit=1)
+        
+        if not clinic_location or not transit_location:
+            raise UserError("Clinic or Transit location not found.")
+            
+        # 3. Find the Operation Type (Clinic to GIT)
+        # We search for the internal transfer operation type that goes from Clinic to GIT
+        op_type = self.env['stock.picking.type'].search([
+            ('code', '=', 'internal'),
+            ('name', 'ilike', 'Goods In Transit'), # Based on your screenshot
+        ], limit=1)
+        
+        # If not found, fallback to any internal transfer
+        if not op_type:
+            op_type = self.env['stock.picking.type'].search([('code', '=', 'internal')], limit=1)
+
+        # 4. Create the Picking (Clinic -> GIT)
+        new_picking = self.env['stock.picking'].create({
+            'partner_id': original_picking.partner_id.id,
+            'picking_type_id': op_type.id,
+            'location_id': clinic_location.id,
+            'location_dest_id': transit_location.id,
+            'origin': f"Clinic Return for {original.sale_order_id.name}",
+            'sale_id': original.sale_order_id.id,
+        })
+        
+        # 5. Create Stock Moves
+        for move in original_picking.move_ids:
+            self.env['stock.move'].create({
+                'name': move.name,
+                'product_id': move.product_id.id,
+                'product_uom_qty': move.product_uom_qty,
+                'product_uom': move.product_uom.id,
+                'picking_id': new_picking.id,
+                'location_id': clinic_location.id,
+                'location_dest_id': transit_location.id,
+                'sale_line_id': move.sale_line_id.id if move.sale_line_id else False,
+            })
+            
+        # 6. Confirm and Assign
+        new_picking.action_confirm()
+        new_picking.action_assign()
+        
+        # 7. Copy Serial Numbers (Lots)
+        # We map the serials from the original delivery to the new picking
+        serial_map = {}
+        for move_line in original_picking.move_line_ids:
+            if move_line.lot_id and move_line.product_id:
+                product_id = move_line.product_id.id
+                if product_id not in serial_map:
+                    serial_map[product_id] = []
+                serial_map[product_id].append(move_line.lot_id.name)
+                
+        if serial_map:
+            for move_line in new_picking.move_line_ids:
+                product_id = move_line.product_id.id
+                if product_id in serial_map and serial_map[product_id]:
+                    lot_name = serial_map[product_id].pop(0)
+                    lot = self.env['stock.lot'].search([('product_id', '=', product_id), ('name', '=', lot_name)], limit=1)
+                    if lot:
+                        qty_field = 'qty_done' if 'qty_done' in move_line._fields else 'quantity'
+                        move_line.write({'lot_id': lot.id, qty_field: 1.0})
+
+        return {
+            'type': 'ir.actions.act_window',
+            'name': 'Clinic to Transit Return',
+            'res_model': 'stock.picking',
+            'view_mode': 'form',
+            'res_id': new_picking.id,
+            'target': 'current',
+        }
+
+
 # -*- coding: utf-8 -*-
 from odoo import api, fields, models, _
 from odoo.exceptions import UserError, ValidationError
