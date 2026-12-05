@@ -176,28 +176,14 @@
             </xpath>
 
 
-                   <!-- <xpath expr="//header" position="inside">
-                <button name="action_create_hearing_test_appointment" 
-                        string="Hearing Test" 
+                   <xpath expr="//header" position="inside">
+                <button name="_create_clinic_return_picking" 
+                        string="Create Return To clinics" 
                         type="object" 
                         class="btn-primary"
-                        invisible="not sale_order_id"
-                        help="Create Hearing Test and Trial appointment"/>
+                        />
                 
-                <button name="action_create_device_sale_appointment" 
-                        string="Device Sale" 
-                        type="object" 
-                        class="btn-primary"
-                        invisible="not sale_order_id"
-                        help="Create Device Sale appointment"/>
-                
-                <button name="action_create_followup_appointment" 
-                        string="Follow-up" 
-                        type="object" 
-                        class="btn-primary"
-                        invisible="not sale_order_id"
-                        help="Create Follow-up appointment"/>
-            </xpath> -->
+            </xpath>
 
 
             <!-- Add cancellation fields after appointment_type_id -->
