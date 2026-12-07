@@ -449,6 +449,24 @@
         </field>
     </record>
 
+
+    <record id="view_picking_form_inherit_return_vendor" model="ir.ui.view">
+    <field name="name">stock.picking.form.inherit.return.vendor</field>
+    <field name="model">stock.picking</field>
+    <field name="inherit_id" ref="stock.view_picking_form"/>
+    <field name="arch" type="xml">
+        <xpath expr="//header" position="inside">
+            <!-- Show only on incoming transfers that are done -->
+            <button name="action_return_to_vendor" 
+                    string="Return to Vendor" 
+                    type="object" 
+                    class="btn-secondary"
+                    invisible="picking_type_code != 'incoming' or state != 'done'"
+                    confirm="Are you sure you want to return these products to the Vendor? This will open the Return Wizard."/>
+        </xpath>
+    </field>
+</record>
+
     <!-- ACTION FOR EXCHANGE WIZARD -->
     <record id="action_resonnocare_exchange_wizard" model="ir.actions.act_window">
         <field name="name">Create Exchange</field>

@@ -194,6 +194,8 @@ class ResonnocareAppointment(models.Model):
                 pickings_git.action_cancel()
             raise UserError("No return pickings were created. Check if there are any done Internal Transfers for this patient.")
 
+
+
     # Add these compute methods in your ResonnocareAppointment class
 
     @api.depends('parent_appointment_id', 'parent_appointment_id.root_appointment_id')
@@ -1707,3 +1709,54 @@ class ResonnocareExchangeWizardLine(models.TransientModel):
         """Set default price from product"""
         if self.product_id:
             self.price_unit = self.product_id.lst_price
+
+class StockPicking(models.Model):
+    _inherit = 'stock.picking'
+
+    def action_return_to_vendor(self):
+        """Opens the return wizard to send goods back to the vendor from the receipt picking"""
+        self.ensure_one()
+        
+        if self.picking_type_code != 'incoming' or self.state != 'done':
+            raise UserError("Return to Vendor can only be done from a completed Receipt (Incoming) transfer.")
+            
+        # 1. Find the Purchase Order from the picking's origin
+        purchase_order = self.env['purchase.order'].search([
+            ('name', '=', self.origin) # Usually the picking origin is the PO name
+        ], limit=1)
+        
+        if not purchase_order:
+            # Fallback: try to search by origin containing the PO name
+            purchase_order = self.env['purchase.order'].search([
+                ('origin', 'ilike', self.origin)
+            ], limit=1)
+
+        if not purchase_order:
+            raise UserError("No Purchase Order linked to this receipt found.")
+            
+        # 2. Check if the cancellation is processed 
+        # (We assume the SCM order name is in the PO origin)
+        scm_order_name = purchase_order.origin
+        cancellation_app = self.env['resonnocare.appointment'].search([
+            ('sale_order_id.name', '=', scm_order_name), # Or however SCM order links to appointment
+            ('appointment_type_id.name', '=', 'Order Cancel'),
+            ('cancellation_processed', '=', True)
+        ], limit=1)
+        
+        # If you don't need the strict cancellation check, you can skip the above check.
+        if not cancellation_app:
+            raise UserError("Cannot return to vendor. The linked order cancellation has not been processed yet.")
+            
+        # 3. Open the standard Return Wizard
+        return {
+            'type': 'ir.actions.act_window',
+            'name': 'Return to Vendor',
+            'res_model': 'stock.return.picking',
+            'view_mode': 'form',
+            'target': 'new',
+            'context': {
+                'active_id': self.id,
+                'active_model': 'stock.picking',
+                'default_picking_id': self.id,
+            }
+        }            
