@@ -1738,16 +1738,16 @@ class StockPicking(models.Model):
             
         # 2. Check if the cancellation is processed 
         # (We assume the SCM order name is in the PO origin)
-        scm_order_name = purchase_order.origin
-        cancellation_app = self.env['resonnocare.appointment'].search([
-            ('sale_order_id.name', '=', scm_order_name), # Or however SCM order links to appointment
-            ('appointment_type_id.name', '=', 'Order Cancel'),
-            ('cancellation_processed', '=', True)
-        ], limit=1)
+        # scm_order_name = purchase_order.origin
+        # cancellation_app = self.env['resonnocare.appointment'].search([
+        #     ('sale_order_id.name', '=', scm_order_name), # Or however SCM order links to appointment
+        #     ('appointment_type_id.name', '=', 'Order Cancel'),
+        #     ('cancellation_processed', '=', True)
+        # ], limit=1)
         
-        # If you don't need the strict cancellation check, you can skip the above check.
-        if not cancellation_app:
-            raise UserError("Cannot return to vendor. The linked order cancellation has not been processed yet.")
+        # # If you don't need the strict cancellation check, you can skip the above check.
+        # if not cancellation_app:
+        #     raise UserError("Cannot return to vendor. The linked order cancellation has not been processed yet.")
             
         # 3. Open the standard Return Wizard
         return {
