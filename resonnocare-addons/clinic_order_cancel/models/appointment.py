@@ -902,7 +902,7 @@ class ResonnocareAppointment(models.Model):
     # PROCESS CANCELLATION
     # ========================================
     def action_process_cancellation(self):
-        """Process the cancellation and open Return Wizard"""
+        """Process the cancellation and handle the delivery picking"""
         self.ensure_one()
         
         if self.appointment_type_id.name != 'Order Cancel':
@@ -917,14 +917,21 @@ class ResonnocareAppointment(models.Model):
         original = self.original_appointment_id
         original._fetch_and_link_invoices()
         
-        # Check for deliveries that need to be returned
-        pickings_to_return = original.sale_order_id.picking_ids.filtered(
-            lambda p: p.state == 'done' and p.picking_type_code == 'outgoing'
+        # Find all outgoing deliveries for the original sale order
+        deliveries = original.sale_order_id.picking_ids.filtered(
+            lambda p: p.picking_type_code == 'outgoing' and p.state != 'cancel'
         )
         
-        if pickings_to_return:
-            # We open the return wizard for the latest delivery
-            # The context 'default_picking_id' pre-selects the picking for the user
+        if not deliveries:
+            # No deliveries at all, just finalize the cancellation
+            return original._finalize_cancellation(self)
+            
+        # Check if any delivery is already DONE
+        done_deliveries = deliveries.filtered(lambda p: p.state == 'done')
+        
+        if done_deliveries:
+            # If at least one delivery is done, we need to return it
+            # We open the return wizard for the first done delivery
             return {
                 'type': 'ir.actions.act_window',
                 'name': 'Return Transfer',
@@ -932,13 +939,21 @@ class ResonnocareAppointment(models.Model):
                 'view_mode': 'form',
                 'target': 'new',
                 'context': {
-                    'active_id': pickings_to_return[-1].id, # Takes the most recent delivery
+                    'active_id': done_deliveries[0].id,
                     'active_model': 'stock.picking',
                 }
             }
-        
-        # If no pickings to return, proceed to finish cancellation
-        return original._finalize_cancellation(self)
+        else:
+            # If no deliveries are done, we just cancel them
+            for delivery in deliveries:
+                try:
+                    delivery.action_cancel()
+                    _logger.info(f"Cancelled delivery {delivery.name} for order {original.sale_order_id.name}")
+                except Exception as e:
+                    _logger.warning(f"Could not cancel delivery {delivery.name}: {str(e)}")
+                    
+            # After cancelling, finalize the cancellation
+            return original._finalize_cancellation(self)
     
     def _finalize_cancellation(self, cancellation_app):
         """Finishes the cancellation process after returns are handled"""
