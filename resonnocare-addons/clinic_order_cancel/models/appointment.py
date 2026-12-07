@@ -1717,8 +1717,8 @@ class StockPicking(models.Model):
         """Opens the return wizard to send goods back to the vendor from the receipt picking"""
         self.ensure_one()
         
-        if self.picking_type_code != 'incoming' or self.state != 'done':
-            raise UserError("Return to Vendor can only be done from a completed Receipt (Incoming) transfer.")
+        if self.picking_type_code != 'internal' or self.state != 'done':
+            raise UserError("Return to Vendor can only be done from a completed Receipt (incoming) transfer.")
             
         # 1. Find the Purchase Order from the picking's origin
         purchase_order = self.env['purchase.order'].search([
