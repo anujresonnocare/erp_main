@@ -1735,7 +1735,16 @@ class StockPicking(models.Model):
 
         if not purchase_order:
             raise UserError("No Purchase Order linked to this receipt found.")
-            
+
+
+        receipt = self.env['stock.picking'].search([
+            ('purchase_id', '=', purchase_order.id),
+            ('picking_type_code', '=', 'incoming'),
+            ('state', '=', 'done')
+        ], limit=1)
+
+        if not receipt:
+            raise UserError("No completed Receipt (Incoming Transfer) found for this Purchase Order to return against.")
         # 2. Check if the cancellation is processed 
         # (We assume the SCM order name is in the PO origin)
         # scm_order_name = purchase_order.origin
@@ -1757,8 +1766,8 @@ class StockPicking(models.Model):
             'view_mode': 'form',
             'target': 'new',
             'context': {
-                'active_id': self.id,
+                'active_id': receipt.id,
                 'active_model': 'stock.picking',
-                'default_picking_id': self.id,
+                'default_picking_id': receipt.id,
             }
         }            
