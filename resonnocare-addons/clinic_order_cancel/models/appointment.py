@@ -1719,7 +1719,9 @@ class StockPicking(models.Model):
         
         if self.picking_type_code != 'internal' or self.state != 'done':
             raise UserError("Return to Vendor can only be done from a completed Receipt (incoming) transfer.")
-            
+
+        cleaned_origin = self.origin.replace('Return of ', '').strip()
+
         # 1. Find the Purchase Order from the picking's origin
         purchase_order = self.env['purchase.order'].search([
             ('name', '=', self.origin) # Usually the picking origin is the PO name
@@ -1728,7 +1730,7 @@ class StockPicking(models.Model):
         if not purchase_order:
             # Fallback: try to search by origin containing the PO name
             purchase_order = self.env['purchase.order'].search([
-                ('origin', 'ilike', self.origin)
+                ('origin', 'ilike', cleaned_origin)
             ], limit=1)
 
         if not purchase_order:
