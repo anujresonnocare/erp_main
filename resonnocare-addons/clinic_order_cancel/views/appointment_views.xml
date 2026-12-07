@@ -53,45 +53,7 @@
             <xpath expr="//sheet" position="inside">
             <div class="oe_button_box" name="button_box">
                 
-                <button name="action_view_parent" 
-                        string="Parent" 
-                        type="object" 
-                        class="oe_stat_button"
-                        icon="fa-level-up"
-                        invisible="not parent_appointment_id"
-                        help="Go to parent appointment"/>
                 
-                <button name="action_view_children" 
-                        string="Children" 
-                        type="object" 
-                        class="oe_stat_button"
-                        icon="fa-level-down"
-                        invisible="not child_appointment_ids"
-                        help="View child appointments"/>
-                
-                <button name="action_view_previous" 
-                        string="Previous" 
-                        type="object" 
-                        class="oe_stat_button"
-                        icon="fa-arrow-left"
-                        invisible="not previous_appointment_id"
-                        help="Go to previous appointment in journey"/>
-                
-                <button name="action_view_next" 
-                        string="Next" 
-                        type="object" 
-                        class="oe_stat_button"
-                        icon="fa-arrow-right"
-                        invisible="not next_appointment_id"
-                        help="Go to next appointment in journey"/>
-                
-                <button name="action_view_root" 
-                        string="Root" 
-                        type="object" 
-                        class="oe_stat_button"
-                        icon="fa-home"
-                        invisible="not root_appointment_id and root_appointment_id != id"
-                        help="Go to root appointment"/>
 
                 <!-- View Fitting Appointments button -->
                 <button name="action_view_fitting_appointments" 
