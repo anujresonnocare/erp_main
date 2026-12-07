@@ -185,6 +185,13 @@ class ResonnocareAppointment(models.Model):
                 'target': 'current',
             }
         else:
+            pickings_git = self.env["stock.picking"].search([
+                ('partner_id', '=', self.patient_id.id),
+                ('picking_type_id.code', '=', 'internal'),
+                ('state', '!=', 'done')
+            ])
+            if pickings_git:
+                pickings_git.action_cancel()
             raise UserError("No return pickings were created. Check if there are any done Internal Transfers for this patient.")
 
     # Add these compute methods in your ResonnocareAppointment class
