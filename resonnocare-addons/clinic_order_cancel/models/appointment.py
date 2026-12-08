@@ -133,6 +133,12 @@ class ResonnocareAppointment(models.Model):
         ('followup', 'Follow-up')
     ], string="Appointment Category", compute="_compute_appointment_category", store=True)
 
+
+    return_created = fields.Boolean(
+        string='Return Created',
+        default=False,
+    )
+    
     def action_clinic_to_transit_return(self):
         """Creates a picking from Clinic to GIT, which will then push to HO"""
         self.ensure_one()
@@ -176,6 +182,7 @@ class ResonnocareAppointment(models.Model):
 
         # 6. Return an action to show all the created returns in a list view
         if created_returns:
+            self.return_created = True
             return {
                 'type': 'ir.actions.act_window',
                 'name': 'Generated GIT Returns',

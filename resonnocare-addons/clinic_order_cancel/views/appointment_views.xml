@@ -150,6 +150,7 @@
                 string="Return: Clinic to HO" 
                 type="object" 
                 class="btn-primary"
+                invisible="appointment_type_id.name != 'Order Cancel' or return_created"
                 confirm="This will create a transfer from the Clinic to Goods In Transit. Once the clinic validates it, it will automatically route to HO. Continue?"/>    
             </xpath>
 
