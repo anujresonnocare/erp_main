@@ -89,11 +89,11 @@
 
     <menuitem
         id="menu_resonnocare_inventory_receipts_return"
-        name="Return To Vendor"
+        name="Return To HO"
         parent="menu_resonnocare_inventory_scm_sales_root"
         action="action_resonnocare_incoming_receipts_return"
         groups="resonnocare_base.group_resonnocare_super_admin"
-        sequence="20"/>
+        sequence="80"/>
 
     <menuitem
         id="menu_resonnocare_inventory_receipts_returned"
@@ -101,7 +101,7 @@
         parent="menu_resonnocare_inventory_scm_sales_root"
         action="action_resonnocare_incoming_receipts_returned"
         groups="resonnocare_base.group_resonnocare_super_admin"
-        sequence="20"/>
+        sequence="81"/>
 
     <menuitem
         id="menu_resonnocare_inventory_dispatch_from_clinics"
@@ -109,7 +109,7 @@
         parent="menu_resonnocare_inventory_scm_sales_root"
         action="action_resonnocare_dispatch_from_clinics"
         groups="resonnocare_base.group_resonnocare_super_admin"
-        sequence="20"/>        
+        sequence="82"/>        
 
     <menuitem
         id="menu_resonnocare_inventory_dispatched_from_clinics"
@@ -117,7 +117,7 @@
         parent="menu_resonnocare_inventory_scm_sales_root"
         action="action_resonnocare_dispatched_from_clinics"
         groups="resonnocare_base.group_resonnocare_super_admin"
-        sequence="20"/>
+        sequence="83"/>
         
         
         

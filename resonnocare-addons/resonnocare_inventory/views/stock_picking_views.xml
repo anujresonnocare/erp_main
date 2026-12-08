@@ -150,7 +150,7 @@
         <field name="name">Received To Ho from clinics</field>
         <field name="res_model">stock.picking</field>
         <field name="view_mode">list,form</field>
-        <field name="domain">[('picking_type_id.name', 'ilike', 'Goods In Transit To HO'),('state','=','draft')]</field>
+        <field name="domain">[('picking_type_id.name', 'ilike', 'Goods In Transit To HO'),('state','=','done')]</field>
         <field name="context">{'create': False}</field>
     </record>
 
@@ -165,10 +165,10 @@
     </record>
 
     <record id="action_resonnocare_dispatched_from_clinics" model="ir.actions.act_window">
-        <field name="name">Dispatch from Clinics</field>
+        <field name="name">Dispatched from Clinics</field>
         <field name="res_model">stock.picking</field>
         <field name="view_mode">list,form</field>
-        <field name="domain">[('picking_type_id.name', 'ilike', 'Clinic To Goods In Transit'),('state','=','draft')]</field>
+        <field name="domain">[('picking_type_id.name', 'ilike', 'Clinic To Goods In Transit'),('state','=','done')]</field>
         <field name="context">{'create': False}</field>
     </record>
 
