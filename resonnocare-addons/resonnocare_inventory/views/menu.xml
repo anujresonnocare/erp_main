@@ -86,4 +86,41 @@
         groups="resonnocare_base.group_resonnocare_super_admin"
         sequence="40"/>
 
+
+    <menuitem
+        id="menu_resonnocare_inventory_receipts_return"
+        name="Return To Vendor"
+        parent="menu_resonnocare_inventory_scm_sales_root"
+        action="action_resonnocare_incoming_receipts_return"
+        groups="resonnocare_base.group_resonnocare_super_admin"
+        sequence="20"/>
+
+    <menuitem
+        id="menu_resonnocare_inventory_receipts_returned"
+        name="Received at HO"
+        parent="menu_resonnocare_inventory_scm_sales_root"
+        action="action_resonnocare_incoming_receipts_returned"
+        groups="resonnocare_base.group_resonnocare_super_admin"
+        sequence="20"/>
+
+    <menuitem
+        id="menu_resonnocare_inventory_dispatch_from_clinics"
+        name="Dispatch Planning from Clinics"
+        parent="menu_resonnocare_inventory_scm_sales_root"
+        action="action_resonnocare_dispatch_from_clinics"
+        groups="resonnocare_base.group_resonnocare_super_admin"
+        sequence="20"/>        
+
+    <menuitem
+        id="menu_resonnocare_inventory_dispatched_from_clinics"
+        name="Dispatched From Clinics"
+        parent="menu_resonnocare_inventory_scm_sales_root"
+        action="action_resonnocare_dispatched_from_clinics"
+        groups="resonnocare_base.group_resonnocare_super_admin"
+        sequence="20"/>
+        
+        
+        
+        
+
 </odoo>
