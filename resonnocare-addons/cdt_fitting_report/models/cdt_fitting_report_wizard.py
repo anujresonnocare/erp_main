@@ -450,15 +450,21 @@ class CdtFittingReportWizard(models.TransientModel):
             'bold': True, 'font_size': 14, 'align': 'center', 'valign': 'vcenter'
         })
 
+        # Removed the duplicate clinic, region, and area_manager from the end
         headers = [
+            'Store Name', 'StoreCode', 'City', 'State', 'Area Manager', 'Region', 'Clinic Type', 'Opening Date',
             'Entry Type', 'Date', 'Audiologist', 'Patient Code', 'Patient Name',
             'Description Of Item', 'Qty', 'MRP (Unit)', 'Gross MRP (Rs.)',
             'Discount (%)', 'Discount Amt (Rs.)', 'Gross Sale (Rs.)',
             'Invoice Name', 'Invoice Date', 'Final Invoice',
-            'Clinic Name', 'Region', 'ABM', 'Serial Numbers', 'Status'
+            'Serial Numbers', 'Status'
         ]
-        widths = [18, 14, 20, 14, 25, 35, 8, 14, 16, 12, 16, 18,
-                  28, 20, 20, 40, 16, 18, 25, 16]
+        
+        widths = [
+            25, 15, 15, 15, 20, 15, 15, 15,
+            18, 14, 20, 14, 25, 35, 8, 14, 16, 12, 16, 18,
+            28, 20, 20, 25, 16
+        ]
 
         # Title
         title = (f'Fitting / Device Sale / Cancellation Report  '
@@ -480,8 +486,20 @@ class CdtFittingReportWizard(models.TransientModel):
             nonlocal row
             entry_type = entry['entry_type']
             row_fmt = cancel_format if entry_type == 'Order Cancellation' else text_format
+            clinic = entry['clinic']
+
+            # Extract new fields
+            store_name = clinic.name if clinic else ''
+            store_code = getattr(clinic, 'code', getattr(clinic, 'store_code', '')) if clinic else ''
+            city = getattr(clinic, 'city', '') if clinic else ''
+            state = clinic.state_id.name if clinic and hasattr(clinic, 'state_id') and clinic.state_id else ''
+            area_manager = clinic.area_manager_id.name if clinic and clinic.area_manager_id else ''
+            region = clinic.region if clinic else ''
+            clinic_type = getattr(clinic, 'clinic_type', '') if clinic else ''
+            opening_date = getattr(clinic, 'opening_date', getattr(clinic, 'date_open', '')) if clinic else ''
 
             values = [
+                store_name, store_code, city, state, area_manager, region, clinic_type, opening_date,
                 entry_type,
                 entry['date'],
                 entry['audiologist'],
@@ -497,22 +515,20 @@ class CdtFittingReportWizard(models.TransientModel):
                 entry['invoice_name'],
                 entry['invoice_date'],
                 entry['final_invoice'],
-                entry['clinic'].name if entry['clinic'] else '',
-                entry['clinic'].region if entry['clinic'] else '',
-                (entry['clinic'].area_manager_id.name
-                 if entry['clinic'] and entry['clinic'].area_manager_id else ''),
                 entry['serial_numbers'],
                 entry['status'],
             ]
 
             for c, v in enumerate(values):
-                if c == 1:
+                if c == 7: # Opening Date
                     worksheet.write(row, c, v or '', date_format)
-                elif c == 6:
+                elif c == 9: # Appointment Date
+                    worksheet.write(row, c, v or '', date_format)
+                elif c == 14: # Qty
                     worksheet.write(row, c, v or 0, number_format)
-                elif c in (7, 8, 10, 11):
+                elif c in (15, 16, 18, 19): # Monetary values
                     worksheet.write(row, c, v or 0, currency_format)
-                elif c == 9:
+                elif c == 17: # Discount %
                     worksheet.write(row, c, v or 0, percent_format)
                 else:
                     worksheet.write(row, c, v if v is not None else '', row_fmt)
@@ -525,26 +541,27 @@ class CdtFittingReportWizard(models.TransientModel):
             disc = sum(e['discount_amt'] or 0 for e in entries)
             sale = sum(e['sale'] or 0 for e in entries)
 
-            worksheet.merge_range(row, 0, row, 4, label, fmt)
-            worksheet.write(row, 5, 'TOTAL', fmt)
-            worksheet.write(row, 6, qty, fmt)
-            worksheet.write(row, 7, '', fmt)
-            worksheet.write(row, 8, gross, fmt)
-            worksheet.write(row, 9, '', fmt)
-            worksheet.write(row, 10, disc, fmt)
-            worksheet.write(row, 11, sale, fmt)
-            for c in range(12, len(headers)):
+            # Span first 13 columns (0 to 12) for the label
+            worksheet.merge_range(row, 0, row, 12, label, fmt)
+            worksheet.write(row, 13, 'TOTAL', fmt)
+            worksheet.write(row, 14, qty, fmt)
+            worksheet.write(row, 15, '', fmt)
+            worksheet.write(row, 16, gross, fmt)
+            worksheet.write(row, 17, '', fmt)
+            worksheet.write(row, 18, disc, fmt)
+            worksheet.write(row, 19, sale, fmt)
+            for c in range(20, len(headers)):
                 worksheet.write_blank(row, c, None, fmt)
             row += 1
 
         # ---------------- Hierarchical output ----------------
         type_order = {'Fitting': 0, 'Device Sale': 1, 'Order Cancellation': 2}
 
-        for region, asms in grouped.items():
+        for region_name, asms in grouped.items():
             region_rows_all = []
 
             worksheet.merge_range(row, 0, row, len(headers) - 1,
-                                  f'REGION : {region}', region_format)
+                                  f'REGION : {region_name}', region_format)
             row += 1
 
             for asm, clinics in asms.items():
@@ -576,7 +593,7 @@ class CdtFittingReportWizard(models.TransientModel):
 
                 write_total(f'ASM TOTAL - {asm}', asm_rows_all, asm_total_format)
 
-            write_total(f'REGION TOTAL - {region}', region_rows_all, region_total_format)
+            write_total(f'REGION TOTAL - {region_name}', region_rows_all, region_total_format)
 
         # Grand total
         write_total('GRAND TOTAL', all_rows, grand_total_format)
