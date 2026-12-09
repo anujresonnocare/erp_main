@@ -26,9 +26,15 @@ class CdtFittingReport(models.Model):
     area_manager_name = fields.Char(string='Area Manager', related='clinic_id.area_manager_id.name', store=True)
     
     # Added CBO Fields based on your screenshot
-    cbo_id = fields.Many2one('res.users', string='CBO', related='clinic_id.cbo_ids', store=True)
-    cbo_name = fields.Char(string='CBO Name', related='clinic_id.cbo_ids.name', store=True)
-    
+        # Use Many2many to mirror the clinic's field
+    cbo_ids = fields.Many2many('res.users', string='CBOs')
+    cbo_name = fields.Char(string='Primary CBO Name', compute='_compute_cbo_name', store=True)
+
+    @api.depends('cbo_ids')
+    def _compute_cbo_name(self):
+        for rec in self:
+            rec.cbo_name = rec.cbo_ids[0].name if rec.cbo_ids else ''
+            
     clinic_type = fields.Selection([('h', 'H'), ('sis', 'SIS'), ('coco', 'COCO')], string='Clinic Type', related='clinic_id.clinic_type', store=True)
     cost_centre = fields.Char(string='Cost Centre', related='clinic_id.name', store=True)
     
