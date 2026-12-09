@@ -81,6 +81,22 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
     # ------------------------------------------------------------------ #
     #  FILTERS + HELPERS                                                 #
     # ------------------------------------------------------------------ #
+    def _get_appointment_type(self, keyword, required=True):
+        """Exact-by-name appointment type lookup."""
+        ApptType = self.env['resonnocare.appointment.type']
+        rec = ApptType.search([('name', '=ilike', keyword)], limit=1)
+        if rec:
+            return rec
+        rec = ApptType.search([('name', 'ilike', keyword)], limit=1)
+        if rec:
+            return rec
+        if required:
+            raise ValidationError(_(
+                'Appointment type "%s" not found. '
+                'Please configure it in Masters before running this report.'
+            ) % keyword)
+        return ApptType.browse()
+
     def _common_domain(self):
         domain = []
         if self.area_manager_id:
@@ -98,30 +114,6 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
                 or getattr(product.product_tmpl_id, 'item_type', False)
                 or '')
 
-    def _is_target_product(self, line):
-        """HA, Accessory or Diagnostic (service) products only."""
-        if not line.product_id:
-            return False
-        if getattr(line, 'display_type', False):
-            return False
-        item_type = self._get_item_type(line.product_id)
-        if item_type in ('ha', 'accessory', 'diagnostic'):
-            return True
-        # Fallback: service-type product is treated as diagnostic
-        if line.product_id.type == 'service':
-            return True
-        return False
-
-    def _is_service_or_diagnostic(self, line):
-        """Serial numbers must be blank for service/diagnostic lines."""
-        if not line.product_id:
-            return True
-        if line.product_id.type == 'service':
-            return True
-        if self._get_item_type(line.product_id) == 'diagnostic':
-            return True
-        return False
-
     def _product_category(self, line):
         item_type = self._get_item_type(line.product_id)
         if item_type == 'ha':
@@ -134,6 +126,14 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
             return 'Diagnostic'
         return 'Other'
 
+    def _is_service_or_diagnostic(self, line):
+        """Serial numbers must be blank for service/diagnostic lines."""
+        if not line.product_id:
+            return True
+        if line.product_id.type == 'service':
+            return True
+        return self._get_item_type(line.product_id) == 'diagnostic'
+
     def _calculate_discount(self, line):
         list_price = line.product_id.lst_price or line.price_unit
         unit_price = line.price_unit
@@ -143,8 +143,7 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
         if hasattr(line, 'discount_type'):
             if line.discount_type == 'percent':
                 discount_percent = line.discount or 0.0
-                discount_amount = (gross_mrp * discount_percent) / 100
-                return discount_percent, discount_amount
+                return discount_percent, (gross_mrp * discount_percent) / 100
             if line.discount_type == 'fixed':
                 discount_fixed = getattr(line, 'discount_fixed', 0.0) or 0.0
                 discount_percent = (discount_fixed / gross_mrp * 100) if gross_mrp else 0.0
@@ -182,13 +181,11 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
     def _get_final_invoice(self, sale_order):
         if not sale_order:
             return ''
-        final_invoice = self.env['resonnocare.final.invoice'].sudo().search([
-            ('sale_order_id', '=', sale_order.id),
-        ], limit=1)
-        return (final_invoice.name or '') if final_invoice else ''
+        rec = self.env['resonnocare.final.invoice'].sudo().search(
+            [('sale_order_id', '=', sale_order.id)], limit=1)
+        return (rec.name or '') if rec else ''
 
     def _get_serial_numbers_for_sale_order(self, sale_order):
-        """Map product_id -> [serials]. Only for stockable products."""
         serials_by_product = {}
         if not sale_order:
             return serials_by_product
@@ -211,9 +208,9 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
         return serials_by_product
 
     # ------------------------------------------------------------------ #
-    #  ROW BUILDER                                                       #
+    #  ROW BUILDER (With strict category filtering)                      #
     # ------------------------------------------------------------------ #
-    def _build_rows_for_order(self, sale_order, entry_type, base_data):
+    def _build_rows_for_order(self, sale_order, entry_type, base_data, allowed_categories=None):
         if not sale_order:
             return []
 
@@ -224,7 +221,15 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
 
         rows = []
         for line in sale_order.order_line:
-            if not self._is_target_product(line):
+            if not line.product_id or getattr(line, 'display_type', False):
+                continue
+
+            category = self._product_category(line)
+            
+            # Filter by allowed categories (HA, Accessory, Diagnostic)
+            if category not in ('HA', 'Accessory', 'Diagnostic'):
+                continue
+            if allowed_categories is not None and category not in allowed_categories:
                 continue
 
             pid = line.product_id.id
@@ -235,7 +240,6 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
             assigned = available[:qty_needed]
             used_serials[pid].extend(assigned)
 
-            # Serial numbers are BLANK for diagnostic / service items
             serial_text = ''
             if not self._is_service_or_diagnostic(line):
                 serial_text = ', '.join(assigned)
@@ -247,7 +251,7 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
             row = dict(base_data)
             row.update({
                 'entry_type': entry_type,
-                'product_category': self._product_category(line),
+                'product_category': category,
                 'description': line.product_id.name,
                 'quantity': line.product_uom_qty,
                 'unit_price': line.price_unit,
@@ -268,13 +272,7 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
     #  DATA COLLECTORS                                                   #
     # ------------------------------------------------------------------ #
     def _get_fitting_data(self):
-        fitting_type = self.env['resonnocare.appointment.type'].search(
-            [('name', 'ilike', 'fitting')], limit=1
-        )
-        if not fitting_type:
-            raise ValidationError(_(
-                'Fitting appointment type not found. Please configure it in Masters.'
-            ))
+        fitting_type = self._get_appointment_type('Fitting')
         domain = [
             ('appointment_type_id', '=', fitting_type.id),
             ('status', '=', 'completed'),
@@ -290,8 +288,7 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
                 try:
                     sale_order.action_print_final_invoice()
                 except Exception as exc:
-                    _logger.warning('action_print_final_invoice failed on SO %s: %s',
-                                    sale_order.id, exc)
+                    _logger.warning('action_print_final_invoice failed on SO %s: %s', sale_order.id, exc)
             if not sale_order:
                 continue
             base = {
@@ -302,21 +299,20 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
                 'audiologist': appt.audiologist_id.name or '',
                 'status': 'Completed',
             }
-            rows.extend(self._build_rows_for_order(sale_order, 'Fitting', base))
+            # Fitting only pulls HA and Accessories
+            rows.extend(self._build_rows_for_order(
+                sale_order, 'Fitting', base, allowed_categories={'HA', 'Accessory'}
+            ))
         return rows
 
     def _get_device_sale_data(self):
-        fitting_type = self.env['resonnocare.appointment.type'].search(
-            [('name', 'ilike', 'fitting')], limit=1
-        )
+        device_type = self._get_appointment_type('Device Sale')
         domain = [
+            ('appointment_type_id', '=', device_type.id),
             ('status', '=', 'completed'),
             ('appointment_date', '>=', self.date_from),
             ('appointment_date', '<=', self.date_to),
-        ]
-        if fitting_type:
-            domain.append(('appointment_type_id', '!=', fitting_type.id))
-        domain += self._common_domain()
+        ] + self._common_domain()
 
         appointments = self.env['resonnocare.appointment'].search(domain)
         rows = []
@@ -339,23 +335,49 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
                 'audiologist': appt.audiologist_id.name or '',
                 'status': status_text,
             }
-            rows.extend(self._build_rows_for_order(sale_order, 'Device Sale', base))
+            # Device Sale only pulls HA and Accessories
+            rows.extend(self._build_rows_for_order(
+                sale_order, 'Device Sale', base, allowed_categories={'HA', 'Accessory'}
+            ))
+        return rows
+
+    def _get_diagnostic_data(self):
+        diagnostic_type = self._get_appointment_type('Diagnostics')
+        domain = [
+            ('appointment_type_id', '=', diagnostic_type.id),
+            ('status', '=', 'completed'),
+            ('appointment_date', '>=', self.date_from),
+            ('appointment_date', '<=', self.date_to),
+        ] + self._common_domain()
+
+        appointments = self.env['resonnocare.appointment'].search(domain)
+        rows = []
+        for appt in appointments:
+            sale_order = appt.sale_order_id or appt.parent_appointment_id.sale_order_id
+            if not sale_order:
+                continue
+            base = {
+                'date': appt.appointment_date,
+                'clinic': appt.clinic_id,
+                'patient_code': appt.patient_id.patient_id or '',
+                'patient_name': appt.patient_id.name or '',
+                'audiologist': appt.audiologist_id.name or '',
+                'status': 'Completed',
+            }
+            # Diagnostics only pulls Diagnostic categories
+            rows.extend(self._build_rows_for_order(
+                sale_order, 'Diagnostics', base, allowed_categories={'Diagnostic'}
+            ))
         return rows
 
     def _get_order_cancellation_data(self):
-        cancel_type = self.env['resonnocare.appointment.type'].search(
-            [('name', 'ilike', 'Order Cancel')], limit=1
-        )
+        cancel_type = self._get_appointment_type('Order Cancel')
         domain = [
+            ('appointment_type_id', '=', cancel_type.id),
             ('status', 'not in', ['no_show', 'cancelled']),
             ('appointment_date', '>=', self.date_from),
             ('appointment_date', '<=', self.date_to),
-        ]
-        if cancel_type:
-            domain.append(('appointment_type_id', '=', cancel_type.id))
-        else:
-            domain.append(('appointment_type_id.name', 'ilike', 'Order Cancel'))
-        domain += self._common_domain()
+        ] + self._common_domain()
 
         appointments = self.env['resonnocare.appointment'].search(domain)
         rows = []
@@ -373,8 +395,11 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
                 'audiologist': appt.audiologist_id.name or '',
                 'status': 'Order Cancel',
             }
+            # Cancellations include everything that was cancelled
             rows.extend(self._build_rows_for_order(
-                target_order, 'Order Cancellation', base))
+                target_order, 'Order Cancellation', base,
+                allowed_categories={'HA', 'Accessory', 'Diagnostic'}
+            ))
         return rows
 
     # ------------------------------------------------------------------ #
@@ -411,9 +436,10 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
     def _generate_excel_report(self):
         fitting_rows = self._get_fitting_data()
         device_rows = self._get_device_sale_data()
+        diagnostic_rows = self._get_diagnostic_data()
         cancel_rows = self._get_order_cancellation_data()
 
-        all_rows = fitting_rows + device_rows + cancel_rows
+        all_rows = fitting_rows + device_rows + diagnostic_rows + cancel_rows
         if not all_rows:
             raise ValidationError(_('No data found for the selected criteria.'))
 
@@ -466,7 +492,6 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
             'bold': True, 'font_size': 14, 'align': 'center', 'valign': 'vcenter',
         })
 
-        # Column layout (Product Category inserted at index 9)
         headers = [
             'Store Name', 'StoreCode', 'City', 'State', 'Area Manager', 'Region',
             'Clinic Type', 'Opening Date',
@@ -531,7 +556,7 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
                 entry['invoice_name'],
                 entry['invoice_date'],
                 entry['final_invoice'],
-                entry['serial_numbers'],   # blank for Diagnostic/Service
+                entry['serial_numbers'],
                 entry['status'],
             ]
 
@@ -566,7 +591,12 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
                 worksheet.write_blank(row, c, None, fmt)
             row += 1
 
-        type_order = {'Fitting': 0, 'Device Sale': 1, 'Order Cancellation': 2}
+        type_order = {
+            'Fitting': 0,
+            'Device Sale': 1,
+            'Diagnostics': 2,
+            'Order Cancellation': 3,
+        }
 
         for region_name, asms in grouped.items():
             region_rows_all = []
