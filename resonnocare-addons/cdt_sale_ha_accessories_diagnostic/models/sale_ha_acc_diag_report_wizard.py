@@ -208,7 +208,7 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
         return serials_by_product
 
     # ------------------------------------------------------------------ #
-    #  ROW BUILDER (With strict category filtering)                      #
+    #  ROW BUILDER                                                       #
     # ------------------------------------------------------------------ #
     def _build_rows_for_order(self, sale_order, entry_type, base_data, allowed_categories=None):
         if not sale_order:
@@ -226,7 +226,6 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
 
             category = self._product_category(line)
             
-            # Filter by allowed categories (HA, Accessory, Diagnostic)
             if category not in ('HA', 'Accessory', 'Diagnostic'):
                 continue
             if allowed_categories is not None and category not in allowed_categories:
@@ -269,13 +268,13 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
         return rows
 
     # ------------------------------------------------------------------ #
-    #  DATA COLLECTORS                                                   #
+    #  DATA COLLECTORS (Filters removed to catch all statuses)           #
     # ------------------------------------------------------------------ #
     def _get_fitting_data(self):
         fitting_type = self._get_appointment_type('Fitting')
+        # REMOVED: ('status', '=', 'completed')
         domain = [
             ('appointment_type_id', '=', fitting_type.id),
-            ('status', '=', 'completed'),
             ('appointment_date', '>=', self.date_from),
             ('appointment_date', '<=', self.date_to),
         ] + self._common_domain()
@@ -297,9 +296,8 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
                 'patient_code': appt.patient_id.patient_id or '',
                 'patient_name': appt.patient_id.name or '',
                 'audiologist': appt.audiologist_id.name or '',
-                'status': 'Completed',
+                'status': f"Fitting ({appt.status.title()})",
             }
-            # Fitting only pulls HA and Accessories
             rows.extend(self._build_rows_for_order(
                 sale_order, 'Fitting', base, allowed_categories={'HA', 'Accessory'}
             ))
@@ -307,9 +305,9 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
 
     def _get_device_sale_data(self):
         device_type = self._get_appointment_type('Device Sale')
+        # REMOVED: ('status', '=', 'completed')
         domain = [
             ('appointment_type_id', '=', device_type.id),
-            ('status', '=', 'completed'),
             ('appointment_date', '>=', self.date_from),
             ('appointment_date', '<=', self.date_to),
         ] + self._common_domain()
@@ -320,13 +318,19 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
             sale_order = appt.sale_order_id or appt.parent_appointment_id.sale_order_id
             if not sale_order:
                 continue
+            
+            # If a Device Sale has a fitting that is completed, we skip it (handled by Fitting)
             if appt.fitting_appointment_ids:
                 completed_fittings = appt.fitting_appointment_ids.filtered(
                     lambda f: f.status == 'completed'
                 )
                 if completed_fittings:
                     continue
-            status_text = 'Fitting Pending' if appt.scm_order_id else 'Completed'
+                    
+            status_text = f"Device Sale ({appt.status.title()})"
+            if appt.scm_order_id:
+                status_text = 'Fitting Pending'
+                
             base = {
                 'date': appt.appointment_date,
                 'clinic': appt.clinic_id,
@@ -335,7 +339,6 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
                 'audiologist': appt.audiologist_id.name or '',
                 'status': status_text,
             }
-            # Device Sale only pulls HA and Accessories
             rows.extend(self._build_rows_for_order(
                 sale_order, 'Device Sale', base, allowed_categories={'HA', 'Accessory'}
             ))
@@ -343,9 +346,9 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
 
     def _get_diagnostic_data(self):
         diagnostic_type = self._get_appointment_type('Diagnostics')
+        # REMOVED: ('status', '=', 'completed')
         domain = [
             ('appointment_type_id', '=', diagnostic_type.id),
-            ('status', '=', 'completed'),
             ('appointment_date', '>=', self.date_from),
             ('appointment_date', '<=', self.date_to),
         ] + self._common_domain()
@@ -362,9 +365,8 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
                 'patient_code': appt.patient_id.patient_id or '',
                 'patient_name': appt.patient_id.name or '',
                 'audiologist': appt.audiologist_id.name or '',
-                'status': 'Completed',
+                'status': f"Diagnostics ({appt.status.title()})",
             }
-            # Diagnostics only pulls Diagnostic categories
             rows.extend(self._build_rows_for_order(
                 sale_order, 'Diagnostics', base, allowed_categories={'Diagnostic'}
             ))
@@ -372,6 +374,7 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
 
     def _get_order_cancellation_data(self):
         cancel_type = self._get_appointment_type('Order Cancel')
+        # Keep the 'no_show' filter, but allow Draft/Cancelled/Completed
         domain = [
             ('appointment_type_id', '=', cancel_type.id),
             ('status', 'not in', ['no_show', 'cancelled']),
@@ -393,9 +396,8 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
                 'patient_code': appt.patient_id.patient_id or '',
                 'patient_name': appt.patient_id.name or '',
                 'audiologist': appt.audiologist_id.name or '',
-                'status': 'Order Cancel',
+                'status': f"Cancel ({appt.status.title()})",
             }
-            # Cancellations include everything that was cancelled
             rows.extend(self._build_rows_for_order(
                 target_order, 'Order Cancellation', base,
                 allowed_categories={'HA', 'Accessory', 'Diagnostic'}
