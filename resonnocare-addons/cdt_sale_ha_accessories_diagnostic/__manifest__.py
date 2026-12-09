@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 {
     'name': 'CDT Sale HA/Accessories/Diagnostic Report',
-    'version': '17.0.1.0.0',
+    'version': '18.0.1.0.0',
     'category': 'Sales/Reporting',
     'summary': 'Excel report for HA, Accessories and Diagnostic product sales',
     'description': """
