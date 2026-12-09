@@ -17,7 +17,6 @@
         'account',
         'resonnocare_clinic',          # adjust to your real module name
         'resonnocare_appointment',     # adjust to your real module name
-        'resonnocare_final_invoice',   # adjust to your real module name
     ],
     'data': [
         'security/ir.model.access.csv',
