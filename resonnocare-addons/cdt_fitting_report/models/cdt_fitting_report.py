@@ -21,8 +21,14 @@ class CdtFittingReport(models.Model):
     clinic_name = fields.Char(string='Clinic Name', related='clinic_id.name', store=True)
     clinic_code = fields.Char(string='Clinic Code', related='clinic_id.clinic_code', store=True)
     region = fields.Char(string='Region', related='clinic_id.region', store=True)
+    
     area_manager_id = fields.Many2one('res.users', string='Area Manager', related='clinic_id.area_manager_id', store=True)
     area_manager_name = fields.Char(string='Area Manager', related='clinic_id.area_manager_id.name', store=True)
+    
+    # Added CBO Fields based on your screenshot
+    cbo_id = fields.Many2one('res.users', string='CBO', related='clinic_id.cbo_ids', store=True)
+    cbo_name = fields.Char(string='CBO Name', related='clinic_id.cbo_ids.name', store=True)
+    
     clinic_type = fields.Selection([('h', 'H'), ('sis', 'SIS'), ('coco', 'COCO')], string='Clinic Type', related='clinic_id.clinic_type', store=True)
     cost_centre = fields.Char(string='Cost Centre', related='clinic_id.name', store=True)
     
@@ -91,17 +97,19 @@ class CdtFittingReport(models.Model):
     weekly_target = fields.Float(string='Weekly Target', digits=(16, 2))
     
     # ========================================
-    # APPOINTMENT STATUS
+    # APPOINTMENT STATUS (Updated)
     # ========================================
     status = fields.Selection([
         ('draft', 'Draft'),
         ('scheduled', 'Scheduled'),
         ('checked_in', 'Checked In'),
         ('in_consultation', 'In Consultation'),
+        ('pending_fitting', 'Pending Fitting'),
+        ('fitted', 'Fitted'),
         ('completed', 'Completed'),
         ('cancelled', 'Cancelled'),
         ('no_show', 'No Show')
-    ], string='Status', default='scheduled')
+    ], string='Status', default='pending_fitting')
     
     # ========================================
     # SERIAL NUMBERS
@@ -114,16 +122,22 @@ class CdtFittingReport(models.Model):
     display_name = fields.Char(string='Display Name', compute='_compute_display_name', store=True)
     is_total_row = fields.Boolean(string='Is Total Row', default=False)
     is_area_manager_total = fields.Boolean(string='Is Area Manager Total', default=False)
+    is_cbo_total = fields.Boolean(string='Is CBO Total', default=False)
     is_region_total = fields.Boolean(string='Is Region Total', default=False)
+    is_all_india_total = fields.Boolean(string='Is All India Total', default=False)
     active = fields.Boolean(string='Active', default=True)
 
-    @api.depends('client_name', 'fitting_date', 'product_id')
+    @api.depends('client_name', 'fitting_date', 'product_id', 'is_cbo_total', 'is_all_india_total', 'is_area_manager_total', 'cbo_name')
     def _compute_display_name(self):
         for record in self:
-            if record.is_region_total:
-                record.display_name = f'{record.region} Total'
+            if record.is_all_india_total:
+                record.display_name = 'All India Total'
+            elif record.is_cbo_total:
+                record.display_name = f'{record.cbo_name} Total'
             elif record.is_area_manager_total:
                 record.display_name = f'{record.area_manager_name} Total'
+            elif record.is_region_total:
+                record.display_name = f'{record.region} Total'
             else:
                 record.display_name = f'{record.client_name or ""} - {record.fitting_date or ""}'
 
@@ -162,129 +176,217 @@ class CdtFittingReport(models.Model):
         ])
         existing.write({'active': False})
         
-        # Get Fitting appointment type
+        # 1. Fetch Appointment Types based on your screenshots
         fitting_type = self.env['resonnocare.appointment.type'].search([('name', '=', 'Fitting')], limit=1)
         if not fitting_type:
             fitting_type = self.env['resonnocare.appointment.type'].search([('name', 'ilike', 'fitting')], limit=1)
+            
+        device_sale_type = self.env['resonnocare.appointment.type'].search([('name', 'ilike', 'Device Sale')], limit=1)
+        order_cancel_type = self.env['resonnocare.appointment.type'].search([('name', 'ilike', 'Order Cancel')], limit=1)
+        
         if not fitting_type:
             raise ValidationError(_('Fitting appointment type not found.'))
         
-        fitting_appointments = self.env['resonnocare.appointment'].search([
+        # 2. Fetch Data Sources
+        # A. Fitted: Fitting appointments with status 'completed'
+        fitted_appointments = self.env['resonnocare.appointment'].search([
             ('appointment_date', '>=', date_from),
             ('appointment_date', '<=', date_to),
-            ('status', 'not in', ['cancelled', 'no_show']),
-            ('appointment_type_id', '=', fitting_type.id)
+            ('appointment_type_id', '=', fitting_type.id),
+            ('status', '=', 'completed')
         ])
         
-        if not fitting_appointments:
-            raise ValidationError(_('No fitting appointments found for the selected date range.'))
+        # B. Pending Fitting: Fitting appointments not done/cancelled/no_show
+        pending_fitting_appointments = self.env['resonnocare.appointment'].search([
+            ('appointment_date', '>=', date_from),
+            ('appointment_date', '<=', date_to),
+            ('appointment_type_id', '=', fitting_type.id),
+            ('status', 'not in', ['completed', 'cancelled', 'no_show'])
+        ])
+        
+        # C. Pending Fitting: Device Sale appointments not cancelled/no_show
+        pending_device_appointments = self.env['resonnocare.appointment'].browse()
+        if device_sale_type:
+            pending_device_appointments = self.env['resonnocare.appointment'].search([
+                ('appointment_date', '>=', date_from),
+                ('appointment_date', '<=', date_to),
+                ('appointment_type_id', '=', device_sale_type.id),
+                ('status', 'not in', ['cancelled', 'no_show'])
+            ])
+            
+        # D. Cancelled: Any appt where sale order is cancelled OR appt type is 'Order Cancel'
+        cancelled_domain = [
+            ('appointment_date', '>=', date_from),
+            ('appointment_date', '<=', date_to),
+            ('status', '!=', 'no_show')
+        ]
+        if order_cancel_type:
+            cancelled_appointments = self.env['resonnocare.appointment'].search(cancelled_domain + ['|', ('sale_order_id.state', '=', 'cancel'), ('appointment_type_id', '=', order_cancel_type.id)])
+        else:
+            cancelled_appointments = self.env['resonnocare.appointment'].search(cancelled_domain + [('sale_order_id.state', '=', 'cancel')])
+
+        # Combine for all relevant source appointments
+        all_source_appointments = fitted_appointments | pending_fitting_appointments | pending_device_appointments | cancelled_appointments
+
+        if not all_source_appointments:
+            raise ValidationError(_('No fitting, device sale, or cancelled appointments found for the selected date range.'))
         
         report_records = []
-        processed_sale_orders = set()
+        processed_so_status = set() # Prevent double counting (sale_order_id, status)
         
-        for appointment in fitting_appointments:
-            sale_order = appointment.sale_order_id
+        def _process_appointment(appt, status_label, negate=False):
+            sale_order = appt.sale_order_id
             if not sale_order:
-                continue
+                return
             
-            if sale_order.id in processed_sale_orders:
-                continue
+            # Deduplicate: One row per sale order per status bucket
+            dedup_key = (sale_order.id, status_label)
+            if dedup_key in processed_so_status:
+                return
+            processed_so_status.add(dedup_key)
             
-            processed_sale_orders.add(sale_order.id)
-            
-            # Get ONLY Hearing Aid (HA) products from the sale order
-            # Filter by item_type == 'ha' on the product template
             sale_lines = sale_order.order_line.filtered(
                 lambda l: l.product_id 
                 and l.product_id.type in ['consu', 'service', 'combo']
-                and l.product_id.product_tmpl_id.item_type == 'ha'  # Only Hearing Aids
+                and l.product_id.product_tmpl_id.item_type == 'ha'
             )
-            
             if not sale_lines:
-                continue
-            
-            # Get all serial numbers for this sale order
+                return
+                
             serial_numbers = self._get_serial_numbers_from_sale_order(sale_order)
-            _logger.info("Sale Order %s - Found %s serial numbers: %s", sale_order.id, len(serial_numbers), serial_numbers)
             
+            def _emit_row(serial_no=''):
+                vals = self._compute_fitting_metrics(appt, sale_order, serial_no, sale_lines)
+                if not vals:
+                    return
+                vals.update({
+                    'date_from': date_from, 'date_to': date_to, 'report_type': report_type,
+                    'status': status_label,
+                    'is_total_row': False, 'is_area_manager_total': False,
+                    'is_cbo_total': False, 'is_region_total': False, 'is_all_india_total': False
+                })
+                # Negate amounts for cancelled rows
+                if negate:
+                    for f in ['unit_price', 'discount_amount', 'subtotal', 'gross', 'total_amt_receivable']:
+                        if vals.get(f):
+                            vals[f] = -abs(vals[f])
+                report_records.append(vals)
+                
             if serial_numbers:
-                # Create one record per serial number
-                for serial_no in serial_numbers:
-                    vals = self._compute_fitting_metrics(appointment, sale_order, serial_no, sale_lines)
-                    if vals:
-                        vals.update({
-                            'date_from': date_from,
-                            'date_to': date_to,
-                            'report_type': report_type,
-                            'is_total_row': False,
-                            'is_area_manager_total': False,
-                            'is_region_total': False,
-                        })
-                        report_records.append(vals)
+                for sn in serial_numbers:
+                    _emit_row(sn)
             else:
-                # No serial numbers, create one record with empty serial
-                vals = self._compute_fitting_metrics(appointment, sale_order, '', sale_lines)
-                if vals:
-                    vals.update({
-                        'date_from': date_from,
-                        'date_to': date_to,
-                        'report_type': report_type,
-                        'is_total_row': False,
-                        'is_area_manager_total': False,
-                        'is_region_total': False,
-                    })
-                    report_records.append(vals)
-        
+                _emit_row('')
+
+        # Build detail rows (Clinic level)
+        for appt in fitted_appointments:
+            _process_appointment(appt, 'fitted', negate=False)
+            
+        for appt in pending_fitting_appointments:
+            _process_appointment(appt, 'pending_fitting', negate=False)
+            
+        for appt in pending_device_appointments:
+            _process_appointment(appt, 'pending_fitting', negate=False)
+            
+        for appt in cancelled_appointments:
+            _process_appointment(appt, 'cancelled', negate=True)
+            
         if not report_records:
             raise ValidationError(_('No fitting data with Hearing Aid products found for the selected date range.'))
-        
-        # Area Manager Totals
-        area_managers = fitting_appointments.mapped('clinic_id.area_manager_id')
+            
+        # ============================================================
+        # AGGREGATIONS (Summing from processed records to capture negatives properly)
+        # ============================================================
+        def _create_total_row(records_subset, type_flag, entity_id=None, entity_name=None, extra_vals=None):
+            if not records_subset:
+                return
+            
+            agg = {}
+            numeric = ['quantity', 'unit_price', 'discount_amount', 'subtotal', 'gross', 'total_amt_receivable', 'weekly_target']
+            for r in records_subset:
+                for k in numeric:
+                    if r.get(k):
+                        agg[k] = agg.get(k, 0) + r[k]
+                        
+            # Aggregate Equipment Types (Unique names)
+            eq_types = set()
+            for r in records_subset:
+                if r.get('equipment_type'):
+                    for item in r['equipment_type'].split(', '):
+                        eq_types.add(item)
+            
+            agg['equipment_type'] = ', '.join(sorted(eq_types))
+            agg['client_name'] = 'Total'
+            
+            base_vals = {
+                'date_from': date_from, 'date_to': date_to, 'report_type': report_type,
+                'is_total_row': True, 'is_area_manager_total': False,
+                'is_cbo_total': False, 'is_region_total': False, 'is_all_india_total': False,
+                'serial_numbers': ''
+            }
+            base_vals.update(agg)
+            if extra_vals:
+                base_vals.update(extra_vals)
+            report_records.append(base_vals)
+
+        # A. Area Manager Totals
+        area_managers = all_source_appointments.mapped('clinic_id.area_manager_id')
         for am in area_managers:
-            if not am:
-                continue
-            am_appointments = fitting_appointments.filtered(lambda a: a.clinic_id.area_manager_id.id == am.id)
-            if not am_appointments:
-                continue
-            am_vals = self._compute_aggregated_metrics(am_appointments)
-            am_vals.update({
-                'area_manager_id': am.id,
-                'area_manager_name': am.name,
-                'date_from': date_from,
-                'date_to': date_to,
-                'report_type': report_type,
-                'is_total_row': True,
-                'is_area_manager_total': True,
-                'is_region_total': False,
-                'clinic_id': False,
-                'serial_numbers': '',  # No serial numbers for total rows
-            })
-            report_records.append(am_vals)
-        
-        # Region Totals
-        regions = fitting_appointments.mapped('clinic_id.region')
+            if not am: continue
+            am_records = [r for r in report_records if not r.get('is_total_row') and r.get('area_manager_id') == am.id]
+            if am_records:
+                _create_total_row(
+                    am_records, 
+                    'am', 
+                    extra_vals={
+                        'area_manager_id': am.id, 'area_manager_name': am.name, 
+                        'is_area_manager_total': True, 'clinic_id': False
+                    }
+                )
+
+        # B. CBO Totals
+        cbos = all_source_appointments.mapped('clinic_id.cbo_ids')
+        for cbo in cbos:
+            if not cbo: continue
+            # Since cbo is Many2many on clinic, we need to check if CBO is in the clinic's cbo_ids
+            cbo_records = [r for r in report_records if not r.get('is_total_row') and r.get('cbo_id') == cbo.id]
+            if cbo_records:
+                _create_total_row(
+                    cbo_records, 
+                    'cbo', 
+                    extra_vals={
+                        'cbo_id': cbo.id, 'cbo_name': cbo.name, 
+                        'is_cbo_total': True, 'clinic_id': False, 'area_manager_id': False, 'area_manager_name': ''
+                    }
+                )
+
+        # C. Region Totals (Keeping this as you had it in original code, though requirements mainly asked for CBO/All India)
+        regions = all_source_appointments.mapped('clinic_id.region')
         for region in regions:
-            if not region:
-                continue
-            region_appointments = fitting_appointments.filtered(lambda a: a.clinic_id.region == region)
-            if not region_appointments:
-                continue
-            region_vals = self._compute_aggregated_metrics(region_appointments)
-            region_vals.update({
-                'region': region,
-                'date_from': date_from,
-                'date_to': date_to,
-                'report_type': report_type,
-                'is_total_row': True,
-                'is_area_manager_total': False,
-                'is_region_total': True,
-                'clinic_id': False,
-                'area_manager_id': False,
-                'area_manager_name': '',
-                'serial_numbers': '',  # No serial numbers for total rows
-            })
-            report_records.append(region_vals)
-        
+            if not region: continue
+            region_records = [r for r in report_records if not r.get('is_total_row') and r.get('region') == region]
+            if region_records:
+                 _create_total_row(
+                    region_records, 
+                    'region', 
+                    extra_vals={
+                        'region': region, 'is_region_total': True, 
+                        'clinic_id': False, 'area_manager_id': False, 'area_manager_name': '', 'cbo_id': False, 'cbo_name': ''
+                    }
+                )
+
+        # D. All India Total
+        detail_rows = [r for r in report_records if not r.get('is_total_row')]
+        if detail_rows:
+            _create_total_row(
+                detail_rows, 
+                'india', 
+                extra_vals={
+                    'region': 'All India', 'is_all_india_total': True,
+                    'clinic_id': False, 'area_manager_id': False, 'area_manager_name': '', 'cbo_id': False, 'cbo_name': ''
+                }
+            )
+
         if report_records:
             self.create(report_records)
             _logger.info("Created %s report records", len(report_records))
@@ -298,6 +400,10 @@ class CdtFittingReport(models.Model):
         vals['region'] = appointment.clinic_id.region
         vals['area_manager_id'] = appointment.clinic_id.area_manager_id.id if appointment.clinic_id.area_manager_id else False
         vals['area_manager_name'] = appointment.clinic_id.area_manager_id.name if appointment.clinic_id.area_manager_id else ''
+        # Use the first CBO if multiple exist, or adjust logic if you want a specific one
+        vals['cbo_id'] = appointment.clinic_id.cbo_ids[0].id if appointment.clinic_id.cbo_ids else False
+        vals['cbo_name'] = appointment.clinic_id.cbo_ids[0].name if appointment.clinic_id.cbo_ids else ''
+        
         vals['clinic_type'] = appointment.clinic_id.clinic_type
         vals['cost_centre'] = appointment.clinic_id.name
         vals['appointment_id'] = appointment.id
@@ -310,7 +416,6 @@ class CdtFittingReport(models.Model):
         vals['client_type'] = self._get_client_type(appointment)
         vals['sale_order_id'] = sale_order.id
         
-        # If sale_lines not provided, get only HA products
         if sale_lines is None:
             sale_lines = sale_order.order_line.filtered(
                 lambda l: l.product_id 
@@ -318,7 +423,6 @@ class CdtFittingReport(models.Model):
                 and l.product_id.product_tmpl_id.item_type == 'ha'
             )
         
-        # Aggregate all HA products into a single string
         product_names = []
         total_quantity = 0
         total_unit_price = 0
@@ -346,48 +450,33 @@ class CdtFittingReport(models.Model):
             total_gross += subtotal
             total_receivable += subtotal - discount_amount
         
-        # Set the aggregated values
         vals['equipment_type'] = ', '.join(product_names) if product_names else 'Hearing Aid'
         vals['quantity'] = total_quantity
-        vals['unit_price'] = total_unit_price / max(len(sale_lines), 1)  # Average unit price
-        vals['discount'] = total_discount / max(len(sale_lines), 1)  # Average discount
+        vals['unit_price'] = total_unit_price / max(len(sale_lines), 1)
+        vals['discount'] = total_discount / max(len(sale_lines), 1)
         vals['discount_amount'] = total_discount_amount
         vals['subtotal'] = total_subtotal
         vals['gross'] = total_gross
         vals['total_amt_receivable'] = total_receivable
         vals['weekly_target'] = self._get_weekly_target(appointment.clinic_id)
-        vals['status'] = appointment.status
         
-        # If a specific serial number is provided, use it; otherwise keep as empty
         vals['serial_numbers'] = serial_no or ''
-        
-        # Store first sale order line ID for reference
         vals['sale_order_line_id'] = sale_lines[0].id if sale_lines else False
         vals['product_id'] = sale_lines[0].product_id.id if sale_lines else False
         
         return vals
 
     def _get_serial_numbers_from_sale_order(self, sale_order):
-        """Get all serial numbers from stock moves linked to a sale order"""
         serial_numbers = []
-        
         if not sale_order:
             return serial_numbers
-        
-        # Get all sale order lines
         for sale_line in sale_order.order_line:
-            # Get stock moves from each sale order line's move_ids
             for move in sale_line.move_ids:
-                # Check if the move is done or assigned (has serial numbers)
                 if move.state in ['done', 'assigned']:
                     for move_line in move.move_line_ids:
                         if move_line.lot_id and move_line.lot_id.name:
                             serial_numbers.append(move_line.lot_id.name)
-        
-        # Remove duplicates while preserving order
-        serial_numbers = list(dict.fromkeys(serial_numbers))
-        
-        return serial_numbers
+        return list(dict.fromkeys(serial_numbers))
     
     def _get_client_type(self, appointment):
         if not appointment.patient_id:
@@ -415,63 +504,6 @@ class CdtFittingReport(models.Model):
             return 30000.0
         return 20000.0
     
-    def _compute_aggregated_metrics(self, appointments):
-        """Compute aggregated metrics for a group of appointments"""
-        aggregated = {}
-        numeric_fields = [
-            'quantity', 'unit_price', 'discount_amount', 'subtotal',
-            'gross', 'total_amt_receivable', 'weekly_target'
-        ]
-        
-        # Track processed sale orders to avoid double counting
-        processed_sale_orders = set()
-        
-        for appointment in appointments:
-            sale_order = appointment.sale_order_id
-            if not sale_order:
-                continue
-            
-            # Skip if this sale order was already processed
-            if sale_order.id in processed_sale_orders:
-                continue
-            processed_sale_orders.add(sale_order.id)
-            
-            # Get only HA products
-            sale_lines = sale_order.order_line.filtered(
-                lambda l: l.product_id 
-                and l.product_id.type in ['consu', 'service', 'combo']
-                and l.product_id.product_tmpl_id.item_type == 'ha'
-            )
-            
-            if not sale_lines:
-                continue
-            
-            # Get base metrics for the sale order (without serial number)
-            vals = self._compute_fitting_metrics(appointment, sale_order, '', sale_lines)
-            
-            # Sum numeric fields
-            for key, value in vals.items():
-                if key in numeric_fields and value is not None:
-                    aggregated[key] = aggregated.get(key, 0) + value
-            
-            # For equipment_type, collect all product names
-            if 'equipment_type' in vals and vals['equipment_type']:
-                if 'equipment_type' not in aggregated:
-                    aggregated['equipment_type'] = []
-                aggregated['equipment_type'].append(vals['equipment_type'])
-        
-        # Convert equipment_type list to string
-        if 'equipment_type' in aggregated and isinstance(aggregated['equipment_type'], list):
-            # Get unique product names
-            unique_products = set()
-            for eq_type in aggregated['equipment_type']:
-                for product in eq_type.split(', '):
-                    unique_products.add(product)
-            aggregated['equipment_type'] = ', '.join(sorted(unique_products))
-        
-        aggregated['client_name'] = 'Total'
-        return aggregated
-    
     def action_view_appointment(self):
         self.ensure_one()
         return {
@@ -484,9 +516,7 @@ class CdtFittingReport(models.Model):
         }
     
     def action_archive(self):
-        """Archive selected records"""
         self.write({'active': False})
     
     def action_unarchive(self):
-        """Unarchive selected records"""
         self.write({'active': True})
