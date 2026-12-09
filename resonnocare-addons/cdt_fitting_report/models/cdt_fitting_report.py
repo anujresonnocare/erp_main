@@ -163,7 +163,7 @@ class CdtFittingReport(models.Model):
         existing.write({'active': False})
         
         # Get Fitting appointment type
-        fitting_type = self.env['resonnocare.appointment.type'].search([('name', '=', 'Fitting')], limit=1)
+        fitting_type = self.env['resonnocare.appointment.type'].search(['|',('name', '=', 'Fitting'),'|',('name','=','Order Cancel'),('name','=','Device Sale')], limit=1)
         if not fitting_type:
             fitting_type = self.env['resonnocare.appointment.type'].search([('name', 'ilike', 'fitting')], limit=1)
         if not fitting_type:
