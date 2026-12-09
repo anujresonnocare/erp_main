@@ -160,7 +160,6 @@ class CdtFittingReportWizard(models.TransientModel):
         pickings = sale_order.picking_ids.filtered(
             lambda p: p.state == 'done' and p.picking_type_code == 'outgoing'
         )
-        _logger.info("Found %s completed pickings for Sale Order %s", len(pickings), sale_order.name)
 
         for picking in pickings:
             for move_line in picking.move_line_ids:
@@ -227,6 +226,7 @@ class CdtFittingReportWizard(models.TransientModel):
                 'invoice_date': invoice_dates,
                 'final_invoice': final_invoice,
                 'serial_numbers': ', '.join(assigned),
+                'sale_order_id': sale_order.id,
             })
             rows.append(row)
         return rows
@@ -261,7 +261,7 @@ class CdtFittingReportWizard(models.TransientModel):
                 'patient_code': appt.patient_id.patient_id or '',
                 'patient_name': appt.patient_id.name or '',
                 'audiologist': appt.audiologist_id.name or '',
-                'status': appt.status,
+                'status': 'Completed',
             }
             rows.extend(self._build_rows_for_order(sale_order, 'Fitting', base))
         return rows
@@ -286,76 +286,73 @@ class CdtFittingReportWizard(models.TransientModel):
             sale_order = appt.sale_order_id or appt.parent_appointment_id.sale_order_id
             if not sale_order:
                 continue
+
+            # 1. EXCLUSION RULE: Check if the device sale appointment has a completed fitting appointment
+            if appt.fitting_appointment_ids:
+                completed_fittings = appt.fitting_appointment_ids.filtered(
+                    lambda f: f.status == 'completed'
+                )
+                if completed_fittings:
+                    _logger.info("Excluding Device Sale Appointment %s because it has a completed Fitting.", appt.id)
+                    continue # Skip this device sale entirely
+
+            # 2. STATUS LOGIC: Check if SCM Order is present
+            if appt.scm_order_id:
+                status_text = 'Fitting Pending'
+            else:
+                status_text = 'Completed'
+            
             base = {
                 'date': appt.appointment_date,
                 'clinic': appt.clinic_id,
                 'patient_code': appt.patient_id.patient_id or '',
                 'patient_name': appt.patient_id.name or '',
                 'audiologist': appt.audiologist_id.name or '',
-                'status': appt.status,
+                'status': status_text,
             }
             rows.extend(self._build_rows_for_order(sale_order, 'Device Sale', base))
         return rows
 
     def _get_order_cancellation_data(self):
-        """Cancelled sale orders within the period."""
+        """
+        Fetch 'Order Cancel' appointments.
+        Includes all statuses EXCEPT 'no_show' and 'cancelled'.
+        """
+        cancel_type = self.env['resonnocare.appointment.type'].search(
+            [('name', 'ilike', 'Order Cancel')], limit=1
+        )
+        
         domain = [
-            ('state', '=', 'cancel'),
-            ('date_order', '>=', self.date_from),
-            ('date_order', '<=', self.date_to),
+            ('status', 'not in', ['no_show', 'cancelled']),
+            ('appointment_date', '>=', self.date_from),
+            ('appointment_date', '<=', self.date_to),
         ]
-        if self.clinic_ids:
-            domain.append(('clinic_id', 'in', self.clinic_ids.ids))
-        if self.region:
-            domain.append(('clinic_id.region', '=', self.region))
-        if self.area_manager_id:
-            domain.append(('clinic_id.area_manager_id', '=', self.area_manager_id.id))
+        
+        if cancel_type:
+            domain.append(('appointment_type_id', '=', cancel_type.id))
+        else:
+            domain.append(('appointment_type_id.name', 'ilike', 'Order Cancel'))
 
-        orders = self.env['sale.order'].search(domain)
+        domain += self._common_domain()
+
+        appointments = self.env['resonnocare.appointment'].search(domain)
         rows = []
-        for order in orders:
-            # clinic might be on the order or on the partner — adapt as needed
-            clinic = getattr(order, 'clinic_id', False) or False
-            date_val = order.date_order.date() if order.date_order else False
+        for appt in appointments:
+            target_order = getattr(appt, 'return_order_id', False) or appt.sale_order_id or appt.parent_appointment_id.sale_order_id
+            if not target_order:
+                continue
 
             base = {
-                'date': date_val,
-                'clinic': clinic,
-                'patient_code': order.partner_id.ref or '',
-                'patient_name': order.partner_id.name or '',
-                'audiologist': '',
-                'status': 'cancelled',
+                'date': appt.appointment_date,
+                'clinic': appt.clinic_id,
+                'patient_code': appt.patient_id.patient_id or '',
+                'patient_name': appt.patient_id.name or '',
+                'audiologist': appt.audiologist_id.name or '',
+                'status': 'Order Cancel',
             }
 
-            # For cancellations we do NOT want invoice/final invoice/serial info,
-            # and sale = 0. Build rows manually.
-            for line in order.order_line:
-                if not self._is_ha_product(line):
-                    continue
-                list_price = line.product_id.lst_price or line.price_unit
-                gross_mrp = line.product_uom_qty * list_price
-                disc_pct, disc_amt = self._calculate_discount(line)
-
-                rows.append({
-                    'entry_type': 'Order Cancellation',
-                    'date': date_val,
-                    'clinic': clinic,
-                    'patient_code': base['patient_code'],
-                    'patient_name': base['patient_name'],
-                    'audiologist': '',
-                    'description': line.product_id.name,
-                    'quantity': line.product_uom_qty,
-                    'unit_price': line.price_unit,
-                    'gross_mrp': gross_mrp,
-                    'discount_pct': disc_pct,
-                    'discount_amt': disc_amt,
-                    'sale': 0.0,
-                    'invoice_name': '',
-                    'invoice_date': '',
-                    'final_invoice': '',
-                    'serial_numbers': '',
-                    'status': 'cancelled',
-                })
+            order_rows = self._build_rows_for_order(target_order, 'Order Cancellation', base)
+            rows.extend(order_rows)
         return rows
 
     # ------------------------------------------------------------------ #
@@ -418,6 +415,7 @@ class CdtFittingReportWizard(models.TransientModel):
         number_format = workbook.add_format({'num_format': '#,##0', 'border': 1, 'font_size': 10})
         currency_format = workbook.add_format({'num_format': '#,##0.00', 'border': 1, 'font_size': 10})
         percent_format = workbook.add_format({'num_format': '0.00%', 'border': 1, 'font_size': 10})
+        
         cancel_format = workbook.add_format({'border': 1, 'font_size': 10, 'fg_color': '#FFC0C0'})
 
         region_format = workbook.add_format({
@@ -460,7 +458,7 @@ class CdtFittingReportWizard(models.TransientModel):
             'Clinic Name', 'Region', 'ABM', 'Serial Numbers', 'Status'
         ]
         widths = [18, 14, 20, 14, 25, 35, 8, 14, 16, 12, 16, 18,
-                  28, 20, 20, 40, 16, 18, 25, 12]
+                  28, 20, 20, 40, 16, 18, 25, 16]
 
         # Title
         title = (f'Fitting / Device Sale / Cancellation Report  '
