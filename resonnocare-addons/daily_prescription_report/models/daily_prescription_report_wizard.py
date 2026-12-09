@@ -206,11 +206,11 @@ class DailyPrescriptionReportWizard(models.TransientModel):
                 ('state', '=', 'done')
             ])
             if moves:
-                # Sum the real moved quantities
-                actual_qty = sum(moves.mapped('quantity_done'))
+                # Sum the real moved quantities (Odoo 18 uses 'quantity')
+                actual_qty = int(sum(moves.mapped('quantity')))
             else:
                 # Fallback to order line if no moves exist
-                actual_qty = sum(l.product_uom_qty for l in lines)
+                actual_qty = int(sum(l.product_uom_qty for l in lines))
 
             idx = 0
             # Use the actual_qty to build the pairs
