@@ -181,30 +181,27 @@ class DailyPrescriptionReportWizard(models.TransientModel):
 
         return ha_lines
 
-    def _build_paired_rows(self, sale_order, ha_lines):
+    def _build_merged_product_rows(self, sale_order, ha_lines):
         """
-        Group HA lines by product name, and correctly pair Left + Right 
-        using actual serial numbers/move lines from stock to get accurate quantity.
+        Group HA lines by product name and merge them into a single row per product
+        for this specific sale order (which belongs to one patient).
         """
         product_groups = OrderedDict()
         for line in ha_lines:
             pname = line.product_id.name
             product_groups.setdefault(pname, []).append(line)
 
-        paired_rows = []
-        for _pname, lines in product_groups.items():
-            lines = sorted(lines, key=lambda l: l.id)
-            
-            # To find true quantity, check stock moves for this product on this order
-            actual_qty = 0
+        merged_rows = []
+        for pname, lines in product_groups.items():
             product_ids = [l.product_id.id for l in lines]
             
-            # Find internal or outgoing moves linked to this sale order
+            # Find internal or outgoing moves linked to this sale order to get real qty
             moves = self.env['stock.move'].search([
                 ('product_id', 'in', product_ids),
                 ('picking_id.origin', '=', sale_order.name),
                 ('state', '=', 'done')
             ])
+            
             if moves:
                 # Sum the real moved quantities (Odoo 18 uses 'quantity')
                 actual_qty = int(sum(moves.mapped('quantity')))
@@ -212,36 +209,18 @@ class DailyPrescriptionReportWizard(models.TransientModel):
                 # Fallback to order line if no moves exist
                 actual_qty = int(sum(l.product_uom_qty for l in lines))
 
-            idx = 0
-            # Use the actual_qty to build the pairs
-            while actual_qty > 0:
-                if actual_qty >= 2 and (idx + 1 < len(lines)):
-                    left_line = lines[idx]
-                    right_line = lines[idx + 1]
-                    paired_rows.append({
-                        'left_line': left_line,
-                        'right_line': right_line,
-                        'left_name': left_line.product_id.name,
-                        'right_name': right_line.product_id.name,
-                        'quantity': 2,
-                        'lines': [left_line, right_line],
-                    })
-                    idx += 2
-                    actual_qty -= 2
-                else:
-                    single_line = lines[idx] if idx < len(lines) else lines[0]
-                    paired_rows.append({
-                        'left_line': single_line,
-                        'right_line': None,
-                        'left_name': single_line.product_id.name,
-                        'right_name': '',
-                        'quantity': 1,
-                        'lines': [single_line],
-                    })
-                    idx += 1
-                    actual_qty -= 1
+            # If somehow actual qty is 0 but we have lines, fallback to lines qty
+            if actual_qty == 0:
+                actual_qty = sum(l.product_uom_qty for l in lines)
 
-        return paired_rows
+            # Merge all lines of this product into one row
+            merged_rows.append({
+                'product_name': pname,
+                'quantity': actual_qty,
+                'lines': lines,
+            })
+
+        return merged_rows
 
     # ------------------------------------------------------------------ #
     #  NEW SCM TRACKING STATUS LOGIC                                     #
@@ -330,8 +309,8 @@ class DailyPrescriptionReportWizard(models.TransientModel):
             if not ha_lines:
                 continue
 
-            paired_rows = self._build_paired_rows(sale_order, ha_lines)
-            if not paired_rows:
+            merged_rows = self._build_merged_product_rows(sale_order, ha_lines)
+            if not merged_rows:
                 continue
 
             advance_received = self._get_advance_received(sale_order, appointment)
@@ -345,33 +324,28 @@ class DailyPrescriptionReportWizard(models.TransientModel):
             clinic_type_display = {'h': 'H', 'sis': 'SIS', 'coco': 'COCO'}.get(clinic.clinic_type, '') if clinic else ''
             clinic_subtype_display = {'b2b': 'B2B', 'b2c': 'B2C'}.get(clinic.clinic_subtype, '') if clinic else ''
 
-            for pair in paired_rows:
-                left_line = pair['left_line']
-                right_line = pair['right_line']
-                quantity = pair['quantity']
+            for row in merged_rows:
+                lines = row['lines']
+                quantity = row['quantity']
+                product_name = row['product_name']
 
-                ref_line = left_line or right_line
-                item_style = self._get_item_style(ref_line.product_id) if ref_line else ''
-                unit_price = left_line.price_unit if left_line else (right_line.price_unit if right_line else 0.0)
+                # Use the first line for pricing reference
+                ref_line = lines[0]
+                item_style = self._get_item_style(ref_line.product_id)
+                unit_price = ref_line.price_unit
 
                 total_discount_amount = 0.0
-                total_discount_percent = 0.0
                 total_net_sale = 0.0
 
-                for l in pair['lines']:
+                # Sum up financials across all merged lines
+                for l in lines:
                     dp, da = self._calculate_discount(l)
                     total_discount_amount += da
                     total_net_sale += (l.price_subtotal if hasattr(l, 'price_subtotal') else l.product_uom_qty * l.price_unit)
 
-                gross_for_pct = sum((l.product_uom_qty * (l.product_id.lst_price or l.price_unit)) for l in pair['lines'])
-                if gross_for_pct > 0:
-                    total_discount_percent = (total_discount_amount / gross_for_pct) * 100
-
-                if quantity == 1 and len(pair['lines']) == 1:
-                    l = pair['lines'][0]
-                    dp, da = self._calculate_discount(l)
-                    total_discount_percent = dp
-                    total_discount_amount = da
+                # Calculate overall discount percentage for the merged row
+                gross_for_pct = sum((l.product_uom_qty * (l.product_id.lst_price or l.price_unit)) for l in lines)
+                total_discount_percent = (total_discount_amount / gross_for_pct * 100) if gross_for_pct > 0 else 0.0
 
                 row_data = {
                     'region': region,
@@ -384,8 +358,8 @@ class DailyPrescriptionReportWizard(models.TransientModel):
                     'patient_code': appointment.patient_id.patient_id or appointment.patient_id.id or '',
                     'patient_name': appointment.patient_id.name if appointment.patient_id else '',
                     'patient_source': patient_source,
-                    'left_ear_item': pair['left_name'],
-                    'right_ear_item': pair['right_name'],
+                    'left_ear_item': product_name, # Merged items go to the left ear column
+                    'right_ear_item': '', 
                     'item_style': item_style,
                     'quantity': quantity,
                     'unit_price': unit_price,
