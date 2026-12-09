@@ -115,16 +115,22 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
                 or '')
 
     def _product_category(self, line):
+        """
+        Categorize products: HA, Diagnostic, or Accessory (everything else).
+        """
+        if not line.product_id:
+            return 'Other'
+            
         item_type = self._get_item_type(line.product_id)
         if item_type == 'ha':
             return 'HA'
-        if item_type == 'accessory':
-            return 'Accessory'
         if item_type == 'diagnostic':
             return 'Diagnostic'
         if line.product_id.type == 'service':
             return 'Diagnostic'
-        return 'Other'
+            
+        # Anything else is treated as an Accessory
+        return 'Accessory'
 
     def _is_service_or_diagnostic(self, line):
         """Serial numbers must be blank for service/diagnostic lines."""
@@ -226,6 +232,7 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
 
             category = self._product_category(line)
             
+            # Strict category checking based on the appointment type
             if category not in ('HA', 'Accessory', 'Diagnostic'):
                 continue
             if allowed_categories is not None and category not in allowed_categories:
@@ -268,11 +275,10 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
         return rows
 
     # ------------------------------------------------------------------ #
-    #  DATA COLLECTORS (Filters removed to catch all statuses)           #
+    #  DATA COLLECTORS                                                   #
     # ------------------------------------------------------------------ #
     def _get_fitting_data(self):
         fitting_type = self._get_appointment_type('Fitting')
-        # REMOVED: ('status', '=', 'completed')
         domain = [
             ('appointment_type_id', '=', fitting_type.id),
             ('appointment_date', '>=', self.date_from),
@@ -305,7 +311,6 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
 
     def _get_device_sale_data(self):
         device_type = self._get_appointment_type('Device Sale')
-        # REMOVED: ('status', '=', 'completed')
         domain = [
             ('appointment_type_id', '=', device_type.id),
             ('appointment_date', '>=', self.date_from),
@@ -319,7 +324,6 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
             if not sale_order:
                 continue
             
-            # If a Device Sale has a fitting that is completed, we skip it (handled by Fitting)
             if appt.fitting_appointment_ids:
                 completed_fittings = appt.fitting_appointment_ids.filtered(
                     lambda f: f.status == 'completed'
@@ -346,7 +350,6 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
 
     def _get_diagnostic_data(self):
         diagnostic_type = self._get_appointment_type('Diagnostics')
-        # REMOVED: ('status', '=', 'completed')
         domain = [
             ('appointment_type_id', '=', diagnostic_type.id),
             ('appointment_date', '>=', self.date_from),
@@ -374,7 +377,6 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
 
     def _get_order_cancellation_data(self):
         cancel_type = self._get_appointment_type('Order Cancel')
-        # Keep the 'no_show' filter, but allow Draft/Cancelled/Completed
         domain = [
             ('appointment_type_id', '=', cancel_type.id),
             ('status', 'not in', ['no_show', 'cancelled']),
