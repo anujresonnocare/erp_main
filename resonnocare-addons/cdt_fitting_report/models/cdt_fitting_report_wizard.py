@@ -146,7 +146,7 @@ class CdtFittingReportWizard(models.TransientModel):
         """Get final invoice name from resonnocare.final.invoice model."""
         if not sale_order:
             return ''
-        final_invoice = self.env['resonnocare.final.invoice'].search([
+        final_invoice = self.env['resonnocare.final.invoice'].sudo().search([
             ('sale_order_id', '=', sale_order.id)
         ], limit=1)
         return final_invoice.name or '' if final_invoice else ''
@@ -253,6 +253,7 @@ class CdtFittingReportWizard(models.TransientModel):
         rows = []
         for appt in appointments:
             sale_order = appt.sale_order_id or appt.parent_appointment_id.sale_order_id
+            sale_order.action_print_final_invoice()
             if not sale_order:
                 continue
             base = {
