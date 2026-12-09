@@ -181,8 +181,11 @@ class DailyPrescriptionReportWizard(models.TransientModel):
 
         return ha_lines
 
-    def _build_paired_rows(self, ha_lines):
-        """Group HA lines by product name. Pair one Left + one Right."""
+    def _build_paired_rows(self, sale_order, ha_lines):
+        """
+        Group HA lines by product name, and correctly pair Left + Right 
+        using actual serial numbers/move lines from stock to get accurate quantity.
+        """
         product_groups = OrderedDict()
         for line in ha_lines:
             pname = line.product_id.name
@@ -191,9 +194,28 @@ class DailyPrescriptionReportWizard(models.TransientModel):
         paired_rows = []
         for _pname, lines in product_groups.items():
             lines = sorted(lines, key=lambda l: l.id)
+            
+            # To find true quantity, check stock moves for this product on this order
+            actual_qty = 0
+            product_ids = [l.product_id.id for l in lines]
+            
+            # Find internal or outgoing moves linked to this sale order
+            moves = self.env['stock.move'].search([
+                ('product_id', 'in', product_ids),
+                ('picking_id.origin', '=', sale_order.name),
+                ('state', '=', 'done')
+            ])
+            if moves:
+                # Sum the real moved quantities
+                actual_qty = sum(moves.mapped('quantity_done'))
+            else:
+                # Fallback to order line if no moves exist
+                actual_qty = sum(l.product_uom_qty for l in lines)
+
             idx = 0
-            while idx < len(lines):
-                if idx + 1 < len(lines):
+            # Use the actual_qty to build the pairs
+            while actual_qty > 0:
+                if actual_qty >= 2 and (idx + 1 < len(lines)):
                     left_line = lines[idx]
                     right_line = lines[idx + 1]
                     paired_rows.append({
@@ -205,8 +227,9 @@ class DailyPrescriptionReportWizard(models.TransientModel):
                         'lines': [left_line, right_line],
                     })
                     idx += 2
+                    actual_qty -= 2
                 else:
-                    single_line = lines[idx]
+                    single_line = lines[idx] if idx < len(lines) else lines[0]
                     paired_rows.append({
                         'left_line': single_line,
                         'right_line': None,
@@ -216,6 +239,7 @@ class DailyPrescriptionReportWizard(models.TransientModel):
                         'lines': [single_line],
                     })
                     idx += 1
+                    actual_qty -= 1
 
         return paired_rows
 
@@ -223,14 +247,9 @@ class DailyPrescriptionReportWizard(models.TransientModel):
     #  NEW SCM TRACKING STATUS LOGIC                                     #
     # ------------------------------------------------------------------ #
     def _get_scm_process_status(self, appointment, sale_order):
-        """
-        Traces the full SCM pipeline based on picking types, states, and linked POs.
-        """
+        """Traces the full SCM pipeline based on picking types, states, and linked POs."""
         if appointment.status == 'draft':
             return 'Order Process Pending'
-
-        ho_to_transit_name = 'HO to Goods In Transit'
-        transit_to_clinic_name = 'Goods In Transit To Clinic'
 
         origins = [appointment.display_name, sale_order.name]
         if hasattr(appointment, 'appointment_id') and appointment.appointment_id:
@@ -250,8 +269,11 @@ class DailyPrescriptionReportWizard(models.TransientModel):
         for picking in internal_pickings:
             picking_type_name = picking.picking_type_id.name or ''
 
-            # 1. HO to Goods In Transit
-            if ho_to_transit_name.lower() in picking_type_name.lower():
+            # Check using ilike instead of exact match
+            is_ho_to_transit = 'HO to Goods In Transit' in picking_type_name or 'Resonnocare HO' in picking_type_name
+            is_transit_to_clinic = 'Goods In Transit To Clinic' in picking_type_name
+
+            if is_ho_to_transit:
                 if picking.state == 'draft':
                     return 'Order Process Pending'
                 elif picking.state in ('confirmed', 'assigned', 'waiting'):
@@ -273,14 +295,13 @@ class DailyPrescriptionReportWizard(models.TransientModel):
                 elif picking.state == 'done':
                     return 'Process from Head Office'
 
-            # 2. Goods In Transit To Clinic
-            if transit_to_clinic_name.lower() in picking_type_name.lower():
+            if is_transit_to_clinic:
                 if picking.state == 'done':
                     return 'Acknowled GRN and Process from Clinic Stock'
                 else:
                     return 'Process from Head Office'
 
-        # 3. Check final delivery to customer
+        # Check final delivery to customer
         deliveries = sale_order.picking_ids.filtered(lambda p: p.picking_type_code == 'outgoing')
         if deliveries and deliveries.filtered(lambda p: p.state == 'done'):
             return 'Delivered to Customer'
@@ -309,7 +330,7 @@ class DailyPrescriptionReportWizard(models.TransientModel):
             if not ha_lines:
                 continue
 
-            paired_rows = self._build_paired_rows(ha_lines)
+            paired_rows = self._build_paired_rows(sale_order, ha_lines)
             if not paired_rows:
                 continue
 
