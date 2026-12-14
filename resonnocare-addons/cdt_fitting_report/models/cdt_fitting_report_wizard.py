@@ -253,7 +253,6 @@ class CdtFittingReportWizard(models.TransientModel):
         rows = []
         for appt in appointments:
             sale_order = appt.sale_order_id or appt.parent_appointment_id.sale_order_id
-            sale_order.action_print_final_invoice()
             if not sale_order:
                 continue
             base = {
