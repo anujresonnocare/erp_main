@@ -1106,6 +1106,7 @@ class ResonnocareAppointment(models.Model):
         supply_picking = self.env["stock.picking"].create({
             "picking_type_id": clinic.picking_type.id,
             'supply_clinic_id' : clinic.id,
+            'sale_order':self.scm_order_id.id,
             # "location_id": source_location.id,
             "partner_id": self.patient_id.id,
             # "location_dest_id": destination_location.id,

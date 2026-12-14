@@ -7,6 +7,7 @@
         <field name="groups_id" eval="[(5, 0, 0)]"/>
         <field name="arch" type="xml">
             <field name="name" position="after">
+                <field name="sale_order"/>
                 <field name="supply_warehouse_id" optional="show"/>
                 <field name="supply_clinic_id" optional="show"/>
                 <field name="stn_number" optional="show"/>
@@ -107,6 +108,7 @@
         </xpath>
 
             <xpath expr="//field[@name='origin']" position="after">
+            <field name="sale_order"/>
                 <field name="is_clinic_supply" invisible="1"/>
                 <field name="supply_clinic_id" readonly="1"/>
                 <field name="supply_warehouse_id" readonly="1"/>

@@ -22,6 +22,7 @@ class StockPicking(models.Model):
         ('delivered', 'Delivered to Customer'),
     ], string='Process Status', compute='_compute_custom_process_status', store=True, tracking=True)
 
+    sale_order = fields.Many2one("sale.order",string="Sale order")
 
     @api.depends('state', 'picking_type_code', 'is_clinic_supply', 'stn_acknowledged_by_id', 'location_dest_id')
     def _compute_custom_process_status(self):
