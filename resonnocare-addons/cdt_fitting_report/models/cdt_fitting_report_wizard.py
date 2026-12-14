@@ -404,6 +404,35 @@ class CdtFittingReportWizard(models.TransientModel):
         return ordered
 
     # ------------------------------------------------------------------ #
+    #  BUCKET BUILDER (for top summaries)                                #
+    # ------------------------------------------------------------------ #
+    def _build_summary_buckets(self, rows):
+        """
+        Build type-wise buckets keyed by ASM / Region / India.
+
+        Returns:
+          asm_summary    : { asm_name   : {entry_type: [rows]} }
+          region_summary : { region_name: {entry_type: [rows]} }
+          india_bucket   : {entry_type: [rows]}
+        """
+        asm_summary = {}
+        region_summary = {}
+        india_bucket = {}
+
+        for r in rows:
+            clinic = r['clinic']
+            region = (clinic.region if clinic and clinic.region else 'Unassigned Region')
+            asm = (clinic.area_manager_id.name
+                   if clinic and clinic.area_manager_id else 'Unassigned ASM')
+            etype = r['entry_type']
+
+            asm_summary.setdefault(asm, {}).setdefault(etype, []).append(r)
+            region_summary.setdefault(region, {}).setdefault(etype, []).append(r)
+            india_bucket.setdefault(etype, []).append(r)
+
+        return asm_summary, region_summary, india_bucket
+
+    # ------------------------------------------------------------------ #
     #  EXCEL REPORT                                                      #
     # ------------------------------------------------------------------ #
     def _generate_excel_report(self):
@@ -416,6 +445,7 @@ class CdtFittingReportWizard(models.TransientModel):
             raise ValidationError(_('No data found for the selected criteria.'))
 
         grouped = self._group_entries(all_rows)
+        asm_summary, region_summary, india_bucket = self._build_summary_buckets(all_rows)
 
         output = io.BytesIO()
         workbook = xlsxwriter.Workbook(output)
@@ -582,7 +612,7 @@ class CdtFittingReportWizard(models.TransientModel):
             row += 1
 
         def write_clinic_summary_row(label, entries, fmt):
-            """Compact summary row shown before a clinic's detail rows."""
+            """Compact summary row (Completed Fitting / Pending Fitting / Total Order Cancel)."""
             nonlocal row
             qty = sum(e['quantity'] or 0 for e in entries)
             gross = sum(e['gross_mrp'] or 0 for e in entries)
@@ -602,7 +632,49 @@ class CdtFittingReportWizard(models.TransientModel):
                 worksheet.write_blank(row, c, None, fmt)
             row += 1
 
-        # ---------------- Hierarchical output ----------------
+        def write_summary_block(block_title, bucket, header_fmt):
+            """
+            Prints a header + 3 summary rows (Completed Fitting / Pending Fitting / Total Order Cancel).
+            bucket = {'Fitting': [...], 'Device Sale': [...], 'Order Cancellation': [...]}
+            """
+            nonlocal row
+            worksheet.merge_range(row, 0, row, len(headers) - 1, block_title, header_fmt)
+            row += 1
+            write_clinic_summary_row('COMPLETED FITTING',
+                                     bucket.get('Fitting', []), summary_fitting_fmt)
+            write_clinic_summary_row('PENDING FITTING',
+                                     bucket.get('Device Sale', []), summary_pending_fmt)
+            write_clinic_summary_row('TOTAL ORDER CANCEL',
+                                     bucket.get('Order Cancellation', []), summary_cancel_fmt)
+
+        # ---------------- TOP SUMMARY: ASM / Region / India ----------------
+        worksheet.merge_range(row, 0, row, len(headers) - 1,
+                              'SUMMARY BY AREA SALES MANAGER', asm_format)
+        row += 1
+        for asm_name in sorted(asm_summary.keys()):
+            write_summary_block(f'ASM SUMMARY - {asm_name}',
+                                asm_summary[asm_name], clinic_format)
+
+        worksheet.merge_range(row, 0, row, len(headers) - 1,
+                              'SUMMARY BY REGION', region_format)
+        row += 1
+        for region_name in sorted(region_summary.keys()):
+            write_summary_block(f'REGION SUMMARY - {region_name}',
+                                region_summary[region_name], clinic_format)
+
+        worksheet.merge_range(row, 0, row, len(headers) - 1,
+                              'INDIA TOTAL', grand_total_format)
+        row += 1
+        write_clinic_summary_row('COMPLETED FITTING',
+                                 india_bucket.get('Fitting', []), summary_fitting_fmt)
+        write_clinic_summary_row('PENDING FITTING',
+                                 india_bucket.get('Device Sale', []), summary_pending_fmt)
+        write_clinic_summary_row('TOTAL ORDER CANCEL',
+                                 india_bucket.get('Order Cancellation', []), summary_cancel_fmt)
+
+        row += 1  # blank spacer before the detail body
+
+        # ---------------- Hierarchical detail output ----------------
         type_order = {'Fitting': 0, 'Device Sale': 1, 'Order Cancellation': 2}
 
         for region_name, asms in grouped.items():
@@ -624,24 +696,21 @@ class CdtFittingReportWizard(models.TransientModel):
                     entries = cdata['rows']
                     clinic_name = clinic.name if clinic else 'No Clinic'
 
-                    # Split entries by type for the three summary rows
                     fitting_entries = [e for e in entries if e['entry_type'] == 'Fitting']
                     pending_entries = [e for e in entries if e['entry_type'] == 'Device Sale']
                     cancel_entries = [e for e in entries if e['entry_type'] == 'Order Cancellation']
 
-                    # --- Clinic header ---
                     worksheet.merge_range(row, 0, row, len(headers) - 1,
                                           f'CLINIC : {clinic_name}', clinic_format)
                     row += 1
 
-                    # Sort entries: Fitting -> Device Sale -> Cancellation, then date
                     entries.sort(key=lambda e: (type_order.get(e['entry_type'], 9),
                                                 e['date'] or self.date_from))
 
                     for e in entries:
                         write_entry(e)
 
-                    # --- 3 summary rows FIRST ---
+                    # 3 summary rows FIRST
                     write_clinic_summary_row(
                         f'COMPLETED FITTING - {clinic_name}',
                         fitting_entries, summary_fitting_fmt)
@@ -652,7 +721,7 @@ class CdtFittingReportWizard(models.TransientModel):
                         f'TOTAL ORDER CANCEL - {clinic_name}',
                         cancel_entries, summary_cancel_fmt)
 
-                    # --- CLINIC TOTAL LAST ---
+                    # CLINIC TOTAL LAST
                     write_total(f'CLINIC TOTAL - {clinic_name}', entries, clinic_total_format)
 
                     asm_rows_all.extend(entries)
@@ -662,7 +731,7 @@ class CdtFittingReportWizard(models.TransientModel):
 
             write_total(f'REGION TOTAL - {region_name}', region_rows_all, region_total_format)
 
-        # Grand total
+        # Grand total (all rows)
         write_total('GRAND TOTAL', all_rows, grand_total_format)
 
         workbook.close()
