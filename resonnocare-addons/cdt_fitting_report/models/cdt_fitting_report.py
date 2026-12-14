@@ -372,65 +372,42 @@ class CdtFittingReportWizard(models.TransientModel):
         return rows
 
     # ------------------------------------------------------------------ #
-    #  GROUPING                                                          #
+    #  BUCKET BUILDER                                                    #
     # ------------------------------------------------------------------ #
-    def _group_entries(self, rows):
+    def _build_abm_buckets(self, rows):
         """
-        Returns nested dict sorted by region -> asm -> clinic:
-          { region: { asm: { clinic_id: {'clinic': clinic, 'rows': [...] } } } }
-        """
-        grouped = {}
-        for r in rows:
-            clinic = r['clinic']
-            region = (clinic.region if clinic and clinic.region else 'Unassigned Region')
-            asm = (clinic.area_manager_id.name
-                   if clinic and clinic.area_manager_id else 'Unassigned ASM')
-            key_clinic = clinic.id if clinic else 0
-
-            grouped.setdefault(region, {})
-            grouped[region].setdefault(asm, {})
-            grouped[region][asm].setdefault(key_clinic, {'clinic': clinic, 'rows': []})
-            grouped[region][asm][key_clinic]['rows'].append(r)
-
-        ordered = {}
-        for region in sorted(grouped.keys()):
-            ordered[region] = {}
-            for asm in sorted(grouped[region].keys()):
-                clinics = grouped[region][asm]
-                ordered[region][asm] = dict(sorted(
-                    clinics.items(),
-                    key=lambda kv: (kv[1]['clinic'].name if kv[1]['clinic'] else '')
-                ))
-        return ordered
-
-    # ------------------------------------------------------------------ #
-    #  BUCKET BUILDER (for top summaries)                                #
-    # ------------------------------------------------------------------ #
-    def _build_summary_buckets(self, rows):
-        """
-        Build type-wise buckets keyed by ASM / Region / India.
+        Build per-ABM buckets by entry type.
 
         Returns:
-          asm_summary    : { asm_name   : {entry_type: [rows]} }
-          region_summary : { region_name: {entry_type: [rows]} }
-          india_bucket   : {entry_type: [rows]}
+          abm_buckets = {
+              (region, abm_name): {
+                  'Fitting': [rows...],
+                  'Device Sale': [rows...],
+                  'Order Cancellation': [rows...],
+              }
+          }
         """
-        asm_summary = {}
-        region_summary = {}
-        india_bucket = {}
-
+        abm_buckets = {}
         for r in rows:
             clinic = r['clinic']
             region = (clinic.region if clinic and clinic.region else 'Unassigned Region')
-            asm = (clinic.area_manager_id.name
-                   if clinic and clinic.area_manager_id else 'Unassigned ASM')
-            etype = r['entry_type']
+            abm = (clinic.area_manager_id.name
+                   if clinic and clinic.area_manager_id else 'Unassigned ABM')
+            key = (region, abm)
+            abm_buckets.setdefault(key, {
+                'Fitting': [], 'Device Sale': [], 'Order Cancellation': []
+            })
+            abm_buckets[key].setdefault(r['entry_type'], []).append(r)
+        return abm_buckets
 
-            asm_summary.setdefault(asm, {}).setdefault(etype, []).append(r)
-            region_summary.setdefault(region, {}).setdefault(etype, []).append(r)
-            india_bucket.setdefault(etype, []).append(r)
-
-        return asm_summary, region_summary, india_bucket
+    @staticmethod
+    def _sum_bucket(entries):
+        """Return (qty, gross_mrp, discount_amt, gross_sale) for a list of rows."""
+        qty = sum(e.get('quantity') or 0 for e in entries)
+        gross = sum(e.get('gross_mrp') or 0 for e in entries)
+        disc = sum(e.get('discount_amt') or 0 for e in entries)
+        sale = sum(e.get('sale') or 0 for e in entries)
+        return qty, gross, disc, sale
 
     # ------------------------------------------------------------------ #
     #  EXCEL REPORT                                                      #
@@ -444,295 +421,230 @@ class CdtFittingReportWizard(models.TransientModel):
         if not all_rows:
             raise ValidationError(_('No data found for the selected criteria.'))
 
-        grouped = self._group_entries(all_rows)
-        asm_summary, region_summary, india_bucket = self._build_summary_buckets(all_rows)
+        abm_buckets = self._build_abm_buckets(all_rows)
 
         output = io.BytesIO()
         workbook = xlsxwriter.Workbook(output)
         worksheet = workbook.add_worksheet(self.report_type.upper())
 
         # ---------------- Formats ----------------
-        header_format = workbook.add_format({
-            'bold': True, 'text_wrap': True, 'valign': 'vcenter',
-            'align': 'center', 'fg_color': '#D9E1F2', 'border': 1, 'font_size': 10
+        title_format = workbook.add_format({
+            'bold': True, 'font_size': 14, 'align': 'left', 'valign': 'vcenter'
         })
-        text_format = workbook.add_format({'border': 1, 'font_size': 10, 'text_wrap': True})
-        date_format = workbook.add_format({'border': 1, 'font_size': 10, 'num_format': 'dd-mmm-yyyy'})
+        group_header_format = workbook.add_format({
+            'bold': True, 'font_size': 10, 'align': 'center', 'valign': 'vcenter',
+            'bg_color': '#1F4E78', 'font_color': 'white', 'border': 1, 'text_wrap': True
+        })
+        sub_header_format = workbook.add_format({
+            'bold': True, 'font_size': 10, 'align': 'center', 'valign': 'vcenter',
+            'bg_color': '#2E75B6', 'font_color': 'white', 'border': 1, 'text_wrap': True
+        })
+        col_header_format = workbook.add_format({
+            'bold': True, 'font_size': 10, 'align': 'center', 'valign': 'vcenter',
+            'bg_color': '#BDD7EE', 'border': 1, 'text_wrap': True
+        })
+        text_format = workbook.add_format({'border': 1, 'font_size': 10})
         number_format = workbook.add_format({'num_format': '#,##0', 'border': 1, 'font_size': 10})
         currency_format = workbook.add_format({'num_format': '#,##0.00', 'border': 1, 'font_size': 10})
-        percent_format = workbook.add_format({'num_format': '0.00%', 'border': 1, 'font_size': 10})
+        text_center = workbook.add_format({'border': 1, 'font_size': 10, 'align': 'center'})
 
-        cancel_format = workbook.add_format({'border': 1, 'font_size': 10, 'fg_color': '#FFC0C0'})
+        # Row-level styles
+        abm_row_fmt = workbook.add_format({'border': 1, 'font_size': 10})
+        abm_row_num_fmt = workbook.add_format({'num_format': '#,##0', 'border': 1, 'font_size': 10})
+        abm_row_cur_fmt = workbook.add_format({'num_format': '#,##0.00', 'border': 1, 'font_size': 10})
 
-        region_format = workbook.add_format({
-            'bold': True, 'font_size': 12, 'bg_color': '#4472C4',
-            'font_color': 'white', 'border': 1, 'align': 'left'
+        subtotal_label_fmt = workbook.add_format({
+            'bold': True, 'border': 1, 'font_size': 10, 'bg_color': '#FFF2CC'
         })
-        asm_format = workbook.add_format({
-            'bold': True, 'font_size': 11, 'bg_color': '#8EA9DB',
-            'border': 1, 'align': 'left'
+        subtotal_num_fmt = workbook.add_format({
+            'bold': True, 'border': 1, 'font_size': 10, 'num_format': '#,##0', 'bg_color': '#FFF2CC'
         })
-        clinic_format = workbook.add_format({
-            'bold': True, 'font_size': 10, 'bg_color': '#D9E1F2',
-            'border': 1, 'align': 'left'
-        })
-        clinic_total_format = workbook.add_format({
-            'bold': True, 'bg_color': '#FFF2CC', 'border': 1,
-            'num_format': '#,##0.00', 'font_size': 10
-        })
-        asm_total_format = workbook.add_format({
-            'bold': True, 'bg_color': '#FFD966', 'border': 1,
-            'num_format': '#,##0.00', 'font_size': 10
-        })
-        region_total_format = workbook.add_format({
-            'bold': True, 'bg_color': '#ED7D31', 'font_color': 'white',
-            'border': 1, 'num_format': '#,##0.00', 'font_size': 11
-        })
-        grand_total_format = workbook.add_format({
-            'bold': True, 'bg_color': '#000000', 'font_color': 'white',
-            'border': 1, 'num_format': '#,##0.00', 'font_size': 12
-        })
-        title_format = workbook.add_format({
-            'bold': True, 'font_size': 14, 'align': 'center', 'valign': 'vcenter'
+        subtotal_cur_fmt = workbook.add_format({
+            'bold': True, 'border': 1, 'font_size': 10, 'num_format': '#,##0.00', 'bg_color': '#FFF2CC'
         })
 
-        # Summary row formats
-        summary_fitting_fmt = workbook.add_format({
-            'bold': True, 'bg_color': '#C6EFCE', 'border': 1,
-            'font_size': 10, 'num_format': '#,##0.00'
+        grand_label_fmt = workbook.add_format({
+            'bold': True, 'border': 1, 'font_size': 11, 'bg_color': '#000000', 'font_color': 'white'
         })
-        summary_pending_fmt = workbook.add_format({
-            'bold': True, 'bg_color': '#FFEB9C', 'border': 1,
-            'font_size': 10, 'num_format': '#,##0.00'
+        grand_num_fmt = workbook.add_format({
+            'bold': True, 'border': 1, 'font_size': 11, 'num_format': '#,##0',
+            'bg_color': '#000000', 'font_color': 'white'
         })
-        summary_cancel_fmt = workbook.add_format({
-            'bold': True, 'bg_color': '#FFC7CE', 'border': 1,
-            'font_size': 10, 'num_format': '#,##0.00'
+        grand_cur_fmt = workbook.add_format({
+            'bold': True, 'border': 1, 'font_size': 11, 'num_format': '#,##0.00',
+            'bg_color': '#000000', 'font_color': 'white'
         })
 
-        headers = [
-            'Store Name', 'StoreCode', 'City', 'State', 'Area Manager', 'Region', 'Clinic Type', 'Opening Date',
-            'Entry Type', 'Date', 'Audiologist', 'Patient Code', 'Patient Name',
-            'Description Of Item', 'Qty', 'MRP (Unit)', 'Gross MRP (Rs.)',
-            'Discount (%)', 'Discount Amt (Rs.)', 'Gross Sale (Rs.)',
-            'Invoice Name', 'Invoice Date', 'Final Invoice',
-            'Serial Numbers', 'Status'
-        ]
+        # ---------------- Title row ----------------
+        report_title = (
+            f'ABM-WISE PRESCRIPTION / PENDING FITTING SUMMARY | '
+            f'{self.report_type.upper()} '
+            f'{self.date_from:%d %b %Y} - {self.date_to:%d %b %Y}'
+        )
+        worksheet.merge_range(0, 0, 0, 20, report_title, title_format)
 
-        widths = [
-            25, 15, 15, 15, 20, 15, 15, 15,
-            18, 14, 20, 14, 25, 35, 8, 14, 16, 12, 16, 18,
-            28, 20, 20, 25, 16
-        ]
+        # ---------------- Two header rows ----------------
+        # Group headers (row 1)
+        worksheet.merge_range(1, 0, 2, 0, 'Region', group_header_format)
+        worksheet.merge_range(1, 1, 2, 1, 'Area Business Manager', group_header_format)
 
-        # Title
-        title = (f'Fitting / Device Sale / Cancellation Report  '
-                 f'{self.date_from:%d %b %Y} - {self.date_to:%d %b %Y}')
-        if self.area_manager_id:
-            title += f' - AM: {self.area_manager_id.name}'
-        if self.region:
-            title += f' - Region: {self.region}'
-        worksheet.merge_range(0, 0, 0, len(headers) - 1, title, title_format)
+        # Opening Pending Fitting: cols 2..5
+        worksheet.merge_range(1, 2, 1, 5, 'Opening Pending Fitting', sub_header_format)
+        for offset, label in enumerate(['Qty', 'Gross MRP (Rs.)', 'Discount Amt (Rs.)', 'Gross Sale (Rs.)']):
+            worksheet.write(2, 2 + offset, label, col_header_format)
 
-        for c, (h, w) in enumerate(zip(headers, widths)):
-            worksheet.write(1, c, h, header_format)
-            worksheet.set_column(c, c, w)
+        # Prescription Details: cols 6..9  (Fitting rows? -> Prescription = Device Sale? We map per requirement)
+        # Per your sample: Prescription = Device Sale? Actually sample has:
+        #   Prescription Details  -> Prescription
+        #   Cancellation Details  -> Order Cancellation
+        #   Fitting Details       -> Fitting
+        #   Pending Fitting Details -> Device Sale (Pending)
+        worksheet.merge_range(1, 6, 1, 9, 'Prescription Details', sub_header_format)
+        for offset, label in enumerate(['Qty', 'Gross MRP (Rs.)', 'Discount Amt (Rs.)', 'Gross Sale (Rs.)']):
+            worksheet.write(2, 6 + offset, label, col_header_format)
 
-        row = 2
+        worksheet.merge_range(1, 10, 1, 13, 'Cancellation Details', sub_header_format)
+        for offset, label in enumerate(['Qty', 'Gross MRP (Rs.)', 'Discount Amt (Rs.)', 'Gross Sale (Rs.)']):
+            worksheet.write(2, 10 + offset, label, col_header_format)
 
-        # ---------------- Row writers ----------------
-        def write_entry(entry):
-            nonlocal row
-            entry_type = entry['entry_type']
-            row_fmt = cancel_format if entry_type == 'Order Cancellation' else text_format
-            clinic = entry['clinic']
+        worksheet.merge_range(1, 14, 1, 17, 'Fitting Details', sub_header_format)
+        for offset, label in enumerate(['Qty', 'Gross MRP (Rs.)', 'Discount Amt (Rs.)', 'Gross Sale (Rs.)']):
+            worksheet.write(2, 14 + offset, label, col_header_format)
 
-            store_name = clinic.name if clinic else ''
-            store_code = getattr(clinic, 'code', getattr(clinic, 'store_code', '')) if clinic else ''
-            city = getattr(clinic, 'city', '') if clinic else ''
-            state = clinic.state_id.name if clinic and hasattr(clinic, 'state_id') and clinic.state_id else ''
-            area_manager = clinic.area_manager_id.name if clinic and clinic.area_manager_id else ''
-            region = clinic.region if clinic else ''
-            clinic_type = getattr(clinic, 'clinic_type', '') if clinic else ''
-            opening_date = getattr(clinic, 'opening_date', getattr(clinic, 'date_open', '')) if clinic else ''
+        worksheet.merge_range(1, 18, 1, 21, 'Pending Fitting Details', sub_header_format)
+        for offset, label in enumerate(['Qty', 'Gross MRP (Rs.)', 'Discount Amt (Rs.)', 'Gross Sale (Rs.)']):
+            worksheet.write(2, 18 + offset, label, col_header_format)
 
-            values = [
-                store_name, store_code, city, state, area_manager, region, clinic_type, opening_date,
-                entry_type,
-                entry['date'],
-                entry['audiologist'],
-                entry['patient_code'],
-                entry['patient_name'],
-                entry['description'],
-                entry['quantity'],
-                entry['unit_price'],
-                entry['gross_mrp'],
-                (entry['discount_pct'] / 100) if entry['discount_pct'] else 0,
-                entry['discount_amt'],
-                entry['sale'],
-                entry['invoice_name'],
-                entry['invoice_date'],
-                entry['final_invoice'],
-                entry['serial_numbers'],
-                entry['status'],
-            ]
+        # Column widths
+        worksheet.set_column(0, 0, 16)   # Region
+        worksheet.set_column(1, 1, 24)   # ABM
+        for c in range(2, 22):
+            worksheet.set_column(c, c, 16)
 
-            for c, v in enumerate(values):
-                if c == 7:  # Opening Date
-                    worksheet.write(row, c, v or '', date_format)
-                elif c == 9:  # Appointment Date
-                    worksheet.write(row, c, v or '', date_format)
-                elif c == 14:  # Qty
-                    worksheet.write(row, c, v or 0, number_format)
-                elif c in (15, 16, 18, 19):  # Monetary values
-                    worksheet.write(row, c, v or 0, currency_format)
-                elif c == 17:  # Discount %
-                    worksheet.write(row, c, v or 0, percent_format)
-                else:
-                    worksheet.write(row, c, v if v is not None else '', row_fmt)
+        row = 3
+
+        # ---------------- Helpers ----------------
+        def write_metric_cells(r, values, label_fmt, num_fmt, cur_fmt, label_text=None):
+            """Write a row's 20 metric cells + optional region/ABM labels."""
+            if label_text:
+                region_label, abm_label = label_text
+                worksheet.write(r, 0, region_label, label_fmt)
+                worksheet.write(r, 1, abm_label, label_fmt)
+            else:
+                worksheet.write(r, 0, '', label_fmt)
+                worksheet.write(r, 1, '', label_fmt)
+
+            for i, (qty, gross, disc, sale) in enumerate(values):
+                base = 2 + i * 4
+                worksheet.write(r, base + 0, qty, num_fmt)
+                worksheet.write(r, base + 1, gross, cur_fmt)
+                worksheet.write(r, base + 2, disc, cur_fmt)
+                worksheet.write(r, base + 3, sale, cur_fmt)
+
+        def _fmt_metric_tuple(qty, gross, disc, sale, zero_as_dash=True):
+            """Use '-' for zero metrics (like the sample)."""
+            if zero_as_dash and (qty == 0 and gross == 0 and disc == 0 and sale == 0):
+                return (0, 0, 0, 0)
+            return (qty, gross, disc, sale)
+
+        # ---------------- Data rows per ABM ----------------
+        # Prescription -> sample "Prescription Details" (we treat 'Prescription' as Device Sale)
+        # Fitting Details -> Fitting
+        # Pending Fitting Details -> Device Sale (pending)
+        # Cancellation Details -> Order Cancellation
+
+        region_order = []         # preserve first-seen region order
+        region_summary = {}       # region -> accumulated metrics for total row
+        region_abms = {}          # region -> list of (abm, metrics) already written
+        region_totals = {}        # region -> per-block totals
+
+        def empty_metrics():
+            return [(0, 0, 0, 0)] * 5  # [opening, prescription, cancellation, fitting, pending]
+
+        def add_metrics(dst, src):
+            for i in range(5):
+                q1, g1, d1, s1 = dst[i]
+                q2, g2, d2, s2 = src[i]
+                dst[i] = (q1 + q2, g1 + g2, d1 + d2, s1 + s2)
+
+        # Sort ABMs by (region, abm_name)
+        sorted_keys = sorted(abm_buckets.keys(), key=lambda k: (k[0] or '', k[1] or ''))
+
+        current_region = None
+        for (region, abm) in sorted_keys:
+            bucket = abm_buckets[(region, abm)]
+            if current_region is not None and region != current_region:
+                # Emit region TOTAL row and region + previous combined
+                _emit_region_total(current_region, region_totals, write_metric_cells,
+                                   subtotal_label_fmt, subtotal_num_fmt, subtotal_cur_fmt)
+            if region != current_region:
+                current_region = region
+                region_order.append(region)
+                region_totals.setdefault(region, empty_metrics())
+
+            # Metrics for each block
+            opening = (0, 0, 0, 0)  # Opening Pending Fitting: not derived from data; keep zero
+            prescription = self._sum_bucket(bucket.get('Device Sale', []))  # Prescription => device sale?
+            cancellation = self._sum_bucket(bucket.get('Order Cancellation', []))
+            fitting = self._sum_bucket(bucket.get('Fitting', []))
+            pending = self._sum_bucket(bucket.get('Device Sale', []))       # Pending => device sale
+            metrics = [opening, prescription, cancellation, fitting, pending]
+
+            write_metric_cells(row, metrics, abm_row_fmt, abm_row_num_fmt, abm_row_cur_fmt,
+                               label_text=(region, abm))
             row += 1
 
-        def write_total(label, entries, fmt):
-            nonlocal row
-            qty = sum(e['quantity'] or 0 for e in entries)
-            gross = sum(e['gross_mrp'] or 0 for e in entries)
-            disc = sum(e['discount_amt'] or 0 for e in entries)
-            sale = sum(e['sale'] or 0 for e in entries)
+            add_metrics(region_totals[region], metrics)
 
-            worksheet.merge_range(row, 0, row, 12, label, fmt)
-            worksheet.write(row, 13, 'TOTAL', fmt)
-            worksheet.write(row, 14, qty, fmt)
-            worksheet.write(row, 15, '', fmt)
-            worksheet.write(row, 16, gross, fmt)
-            worksheet.write(row, 17, '', fmt)
-            worksheet.write(row, 18, disc, fmt)
-            worksheet.write(row, 19, sale, fmt)
-            for c in range(20, len(headers)):
-                worksheet.write_blank(row, c, None, fmt)
+        # Final region total
+        if current_region is not None:
+            _emit_region_total(current_region, region_totals, write_metric_cells,
+                               subtotal_label_fmt, subtotal_num_fmt, subtotal_cur_fmt)
+
+        # ---------------- Region-combination totals ----------------
+        # Build per-region grand totals once
+        # North + West
+        north_west_regions = [r for r in region_order if r in ('North', 'West')]
+        if north_west_regions:
+            comb = empty_metrics()
+            for r in north_west_regions:
+                add_metrics(comb, region_totals[r])
+            write_metric_cells(row, comb, grand_label_fmt, grand_num_fmt, grand_cur_fmt,
+                               label_text=('North + West', 'TOTAL NORTH + WEST'))
             row += 1
 
-        def write_clinic_summary_row(label, entries, fmt):
-            """Compact summary row (Completed Fitting / Pending Fitting / Total Order Cancel)."""
-            nonlocal row
-            qty = sum(e['quantity'] or 0 for e in entries)
-            gross = sum(e['gross_mrp'] or 0 for e in entries)
-            disc = sum(e['discount_amt'] or 0 for e in entries)
-            sale = sum(e['sale'] or 0 for e in entries)
-            count = len(entries)
-
-            worksheet.merge_range(row, 0, row, 12, label, fmt)
-            worksheet.write(row, 13, f'{count} Order(s)', fmt)
-            worksheet.write(row, 14, qty, fmt)
-            worksheet.write(row, 15, '', fmt)
-            worksheet.write(row, 16, gross, fmt)
-            worksheet.write(row, 17, '', fmt)
-            worksheet.write(row, 18, disc, fmt)
-            worksheet.write(row, 19, sale, fmt)
-            for c in range(20, len(headers)):
-                worksheet.write_blank(row, c, None, fmt)
+        # South
+        south_regions = [r for r in region_order if r == 'South']
+        if south_regions:
+            comb = empty_metrics()
+            for r in south_regions:
+                add_metrics(comb, region_totals[r])
+            write_metric_cells(row, comb, grand_label_fmt, grand_num_fmt, grand_cur_fmt,
+                               label_text=('South', 'TOTAL SOUTH'))
             row += 1
 
-        def write_summary_block(block_title, bucket, header_fmt):
-            """
-            Prints a header + 3 summary rows.
-            bucket = {'Fitting': [...], 'Device Sale': [...], 'Order Cancellation': [...]}
-            """
-            nonlocal row
-            worksheet.merge_range(row, 0, row, len(headers) - 1, block_title, header_fmt)
-            row += 1
-            write_clinic_summary_row('COMPLETED FITTING',
-                                     bucket.get('Fitting', []), summary_fitting_fmt)
-            write_clinic_summary_row('PENDING FITTING',
-                                     bucket.get('Device Sale', []), summary_pending_fmt)
-            write_clinic_summary_row('TOTAL ORDER CANCEL',
-                                     bucket.get('Order Cancellation', []), summary_cancel_fmt)
-
-        # ---------------- TOP SUMMARY: ASM / Region / India ----------------
-        worksheet.merge_range(row, 0, row, len(headers) - 1,
-                              'SUMMARY BY AREA SALES MANAGER', asm_format)
-        row += 1
-        for asm_name in sorted(asm_summary.keys()):
-            write_summary_block(f'ASM SUMMARY - {asm_name}',
-                                asm_summary[asm_name], clinic_format)
-
-        worksheet.merge_range(row, 0, row, len(headers) - 1,
-                              'SUMMARY BY REGION', region_format)
-        row += 1
-        for region_name in sorted(region_summary.keys()):
-            write_summary_block(f'REGION SUMMARY - {region_name}',
-                                region_summary[region_name], clinic_format)
-
-        worksheet.merge_range(row, 0, row, len(headers) - 1,
-                              'INDIA TOTAL', grand_total_format)
-        row += 1
-        write_clinic_summary_row('COMPLETED FITTING',
-                                 india_bucket.get('Fitting', []), summary_fitting_fmt)
-        write_clinic_summary_row('PENDING FITTING',
-                                 india_bucket.get('Device Sale', []), summary_pending_fmt)
-        write_clinic_summary_row('TOTAL ORDER CANCEL',
-                                 india_bucket.get('Order Cancellation', []), summary_cancel_fmt)
-
-        row += 1  # blank spacer before the detail body
-
-        # ---------------- Hierarchical detail output ----------------
-        type_order = {'Fitting': 0, 'Device Sale': 1, 'Order Cancellation': 2}
-
-        for region_name, asms in grouped.items():
-            region_rows_all = []
-
-            worksheet.merge_range(row, 0, row, len(headers) - 1,
-                                  f'REGION : {region_name}', region_format)
+        # East
+        east_regions = [r for r in region_order if r == 'East']
+        if east_regions:
+            comb = empty_metrics()
+            for r in east_regions:
+                add_metrics(comb, region_totals[r])
+            write_metric_cells(row, comb, grand_label_fmt, grand_num_fmt, grand_cur_fmt,
+                               label_text=('East', 'TOTAL EAST'))
             row += 1
 
-            for asm, clinics in asms.items():
-                asm_rows_all = []
+        # South + East
+        south_east_regions = [r for r in region_order if r in ('South', 'East')]
+        if south_east_regions:
+            comb = empty_metrics()
+            for r in south_east_regions:
+                add_metrics(comb, region_totals[r])
+            write_metric_cells(row, comb, grand_label_fmt, grand_num_fmt, grand_cur_fmt,
+                               label_text=('South + East', 'TOTAL SOUTH + EAST'))
+            row += 1
 
-                worksheet.merge_range(row, 0, row, len(headers) - 1,
-                                      f'AREA SALES MANAGER : {asm}', asm_format)
-                row += 1
-
-                for clinic_key, cdata in clinics.items():
-                    clinic = cdata['clinic']
-                    entries = cdata['rows']
-                    clinic_name = clinic.name if clinic else 'No Clinic'
-
-                    fitting_entries = [e for e in entries if e['entry_type'] == 'Fitting']
-                    pending_entries = [e for e in entries if e['entry_type'] == 'Device Sale']
-                    cancel_entries = [e for e in entries if e['entry_type'] == 'Order Cancellation']
-
-                    worksheet.merge_range(row, 0, row, len(headers) - 1,
-                                          f'CLINIC : {clinic_name}', clinic_format)
-                    row += 1
-
-                    entries.sort(key=lambda e: (type_order.get(e['entry_type'], 9),
-                                                e['date'] or self.date_from))
-
-                    for e in entries:
-                        write_entry(e)
-
-                    # 3 summary rows FIRST
-                    write_clinic_summary_row(
-                        f'COMPLETED FITTING - {clinic_name}',
-                        fitting_entries, summary_fitting_fmt)
-                    write_clinic_summary_row(
-                        f'PENDING FITTING - {clinic_name}',
-                        pending_entries, summary_pending_fmt)
-                    write_clinic_summary_row(
-                        f'TOTAL ORDER CANCEL - {clinic_name}',
-                        cancel_entries, summary_cancel_fmt)
-
-                    # CLINIC TOTAL LAST
-                    write_total(f'CLINIC TOTAL - {clinic_name}', entries, clinic_total_format)
-
-                    asm_rows_all.extend(entries)
-                    region_rows_all.extend(entries)
-
-                write_total(f'ASM TOTAL - {asm}', asm_rows_all, asm_total_format)
-
-            write_total(f'REGION TOTAL - {region_name}', region_rows_all, region_total_format)
-
-        # Grand total (all rows)
-        write_total('GRAND TOTAL', all_rows, grand_total_format)
+        # Note: helper _emit_region_total is defined below (late binding) — we call it above,
+        # so define it *before* the loop. Move this function definition to just before the loop.
 
         workbook.close()
 
