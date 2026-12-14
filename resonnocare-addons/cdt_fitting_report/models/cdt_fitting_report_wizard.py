@@ -629,17 +629,7 @@ class CdtFittingReportWizard(models.TransientModel):
                     pending_entries = [e for e in entries if e['entry_type'] == 'Device Sale']
                     cancel_entries = [e for e in entries if e['entry_type'] == 'Order Cancellation']
 
-                    # Three summary rows BEFORE the clinic header
-                    write_clinic_summary_row(
-                        f'COMPLETED FITTING - {clinic_name}',
-                        fitting_entries, summary_fitting_fmt)
-                    write_clinic_summary_row(
-                        f'PENDING FITTING - {clinic_name}',
-                        pending_entries, summary_pending_fmt)
-                    write_clinic_summary_row(
-                        f'TOTAL ORDER CANCEL - {clinic_name}',
-                        cancel_entries, summary_cancel_fmt)
-
+                    # --- Clinic header ---
                     worksheet.merge_range(row, 0, row, len(headers) - 1,
                                           f'CLINIC : {clinic_name}', clinic_format)
                     row += 1
@@ -651,7 +641,20 @@ class CdtFittingReportWizard(models.TransientModel):
                     for e in entries:
                         write_entry(e)
 
+                    # --- 3 summary rows FIRST ---
+                    write_clinic_summary_row(
+                        f'COMPLETED FITTING - {clinic_name}',
+                        fitting_entries, summary_fitting_fmt)
+                    write_clinic_summary_row(
+                        f'PENDING FITTING - {clinic_name}',
+                        pending_entries, summary_pending_fmt)
+                    write_clinic_summary_row(
+                        f'TOTAL ORDER CANCEL - {clinic_name}',
+                        cancel_entries, summary_cancel_fmt)
+
+                    # --- CLINIC TOTAL LAST ---
                     write_total(f'CLINIC TOTAL - {clinic_name}', entries, clinic_total_format)
+
                     asm_rows_all.extend(entries)
                     region_rows_all.extend(entries)
 
