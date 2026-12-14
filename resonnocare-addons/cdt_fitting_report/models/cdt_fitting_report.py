@@ -4,489 +4,760 @@ from odoo import models, fields, api, _
 from odoo.exceptions import ValidationError
 from datetime import date
 from dateutil.relativedelta import relativedelta
+import io, base64, xlsxwriter
 import logging
 
 _logger = logging.getLogger(__name__)
 
-class CdtFittingReport(models.Model):
-    _name = 'cdt.fitting.report'
-    _description = 'CDT Fitting Report'
-    _order = 'fitting_date desc, clinic_name'
-    _rec_name = 'display_name'
 
-    # ========================================
-    # BASIC INFO FIELDS
-    # ========================================
-    clinic_id = fields.Many2one('resonnocare.clinic', string='Clinic', index=True)
-    clinic_name = fields.Char(string='Clinic Name', related='clinic_id.name', store=True)
-    clinic_code = fields.Char(string='Clinic Code', related='clinic_id.clinic_code', store=True)
-    region = fields.Char(string='Region', related='clinic_id.region', store=True)
-    area_manager_id = fields.Many2one('res.users', string='Area Manager', related='clinic_id.area_manager_id', store=True)
-    area_manager_name = fields.Char(string='Area Manager', related='clinic_id.area_manager_id.name', store=True)
-    clinic_type = fields.Selection([('h', 'H'), ('sis', 'SIS'), ('coco', 'COCO')], string='Clinic Type', related='clinic_id.clinic_type', store=True)
-    cost_centre = fields.Char(string='Cost Centre', related='clinic_id.name', store=True)
-    
-    # ========================================
-    # REPORT DATE RANGE FIELDS
-    # ========================================
-    date_from = fields.Date(string='Date From')
-    date_to = fields.Date(string='Date To')
+class CdtFittingReportWizard(models.TransientModel):
+    _name = 'cdt.fitting.report.wizard'
+    _description = 'CDT Fitting Report Wizard'
+
+    date_from = fields.Date(string='Date From', required=True)
+    date_to = fields.Date(string='Date To', required=True)
     report_type = fields.Selection([
-        ('ytd', 'Year to Date'), 
-        ('mtd', 'Month to Date'), 
-        ('wtd', 'Week to Date'), 
-        ('yday', 'Yesterday'), 
+        ('ytd', 'Year to Date'),
+        ('mtd', 'Month to Date'),
+        ('wtd', 'Week to Date'),
+        ('yday', 'Yesterday'),
         ('custom', 'Custom Range')
-    ], string='Report Type', default='ytd')
-    
-    # ========================================
-    # APPOINTMENT & FITTING DATA FIELDS
-    # ========================================
-    appointment_id = fields.Many2one('resonnocare.appointment', string='Appointment')
-    fitting_date = fields.Date(string='Fitting Date')
-    
-    audiologist_id = fields.Many2one(
-        'hr.employee',
-        string='Audiologist',
-        ondelete='set null',
-        context={'active_test': False}
-    )
-    audiologist_name = fields.Char(
-        string='Audiologist Name',
-        related='audiologist_id.name',
-        store=True,
-        readonly=True
-    )
-    
-    # ========================================
-    # CLIENT INFORMATION
-    # ========================================
-    client_id = fields.Many2one('res.partner', string='Client')
-    client_code = fields.Char(string='Client Code', related='client_id.ref', store=True)
-    client_name = fields.Char(string='Name of Client', related='client_id.name', store=True)
-    client_type = fields.Selection([
-        ('new', 'New'),
-        ('existing', 'Existing'),
-        ('renew', 'Renew')
-    ], string='Client Type', default='new')
-    
-    # ========================================
-    # SALE ORDER INFORMATION
-    # ========================================
-    sale_order_id = fields.Many2one('sale.order', string='Sale Order')
-    sale_order_line_id = fields.Many2one('sale.order.line', string='Sale Order Line')
-    product_id = fields.Many2one('product.product', string='Product')
-    
-    # ========================================
-    # EQUIPMENT DETAILS
-    # ========================================
-    equipment_type = fields.Char(string='Type of Hearing Equipment & Accessories')
-    quantity = fields.Integer(string='Quantity', default=1)
-    unit_price = fields.Float(string='Unit Price (MRP)', digits=(16, 2))
-    discount = fields.Float(string='Discount (%)', digits=(16, 2))
-    discount_amount = fields.Float(string='Discount Amount (Rs.)', digits=(16, 2))
-    subtotal = fields.Float(string='Subtotal (Rs.)', digits=(16, 2))
-    gross = fields.Float(string='Gross (Rs.)', digits=(16, 2))
-    total_amt_receivable = fields.Float(string='Total Amt. Receivable (Rs.)', digits=(16, 2))
-    weekly_target = fields.Float(string='Weekly Target', digits=(16, 2))
-    
-    # ========================================
-    # APPOINTMENT STATUS
-    # ========================================
-    status = fields.Selection([
-        ('draft', 'Draft'),
-        ('scheduled', 'Scheduled'),
-        ('checked_in', 'Checked In'),
-        ('in_consultation', 'In Consultation'),
-        ('completed', 'Completed'),
-        ('cancelled', 'Cancelled'),
-        ('no_show', 'No Show')
-    ], string='Status', default='scheduled')
-    
-    # ========================================
-    # SERIAL NUMBERS
-    # ========================================
-    serial_numbers = fields.Char(string='Serial Numbers')
-    
-    # ========================================
-    # DISPLAY & FLAGS
-    # ========================================
-    display_name = fields.Char(string='Display Name', compute='_compute_display_name', store=True)
-    is_total_row = fields.Boolean(string='Is Total Row', default=False)
-    is_area_manager_total = fields.Boolean(string='Is Area Manager Total', default=False)
-    is_region_total = fields.Boolean(string='Is Region Total', default=False)
-    active = fields.Boolean(string='Active', default=True)
+    ], string='Report Type', default='ytd', required=True)
+    area_manager_id = fields.Many2one('res.users', string='Area Manager')
+    region = fields.Char(string='Region')
+    clinic_ids = fields.Many2many('resonnocare.clinic', string='Clinics')
+    report_format = fields.Selection([
+        ('excel', 'Excel'),
+        ('pdf', 'PDF'),
+        ('both', 'Both')
+    ], string='Report Format', default='excel', required=True)
+    file_name = fields.Char(string='File Name', default='CDT_Fitting_Report')
 
-    @api.depends('client_name', 'fitting_date', 'product_id')
-    def _compute_display_name(self):
-        for record in self:
-            if record.is_region_total:
-                record.display_name = f'{record.region} Total'
-            elif record.is_area_manager_total:
-                record.display_name = f'{record.area_manager_name} Total'
-            else:
-                record.display_name = f'{record.client_name or ""} - {record.fitting_date or ""}'
+    # ------------------------------------------------------------------ #
+    #  ONCHANGE                                                          #
+    # ------------------------------------------------------------------ #
+    @api.onchange('report_type')
+    def _onchange_report_type(self):
+        today = fields.Date.today()
+        if self.report_type == 'ytd':
+            self.date_from = date(today.year, 1, 1)
+            self.date_to = today
+        elif self.report_type == 'mtd':
+            self.date_from = date(today.year, today.month, 1)
+            self.date_to = today
+        elif self.report_type == 'wtd':
+            monday = today - relativedelta(days=today.weekday())
+            self.date_from = monday
+            self.date_to = today
+        elif self.report_type == 'yday':
+            yesterday = today - relativedelta(days=1)
+            self.date_from = yesterday
+            self.date_to = yesterday
+        else:
+            self.date_from = False
+            self.date_to = False
 
+    # ------------------------------------------------------------------ #
+    #  ENTRY POINT                                                       #
+    # ------------------------------------------------------------------ #
     def generate_report(self):
         self.ensure_one()
-        date_from = self.date_from
-        date_to = self.date_to
-        report_type = self.report_type or 'ytd'
-        if not date_from or not date_to:
-            today = fields.Date.today()
-            if report_type == 'ytd':
-                date_from = date(today.year, 1, 1)
-                date_to = today
-            elif report_type == 'mtd':
-                date_from = date(today.year, today.month, 1)
-                date_to = today
-            elif report_type == 'wtd':
-                monday = today - relativedelta(days=today.weekday())
-                date_from = monday
-                date_to = today
-            elif report_type == 'yday':
-                yesterday = today - relativedelta(days=1)
-                date_from = yesterday
-                date_to = yesterday
-        return self._generate_report_data(date_from, date_to, report_type)
-    
-    def _generate_report_data(self, date_from, date_to, report_type):
-        _logger.info("=== _generate_report_data called ===")
-        _logger.info("Date From: %s, Date To: %s, Report Type: %s", date_from, date_to, report_type)
-        
-        # Archive existing records instead of deleting
-        existing = self.search([
-            ('date_from', '=', date_from),
-            ('date_to', '=', date_to),
-            ('report_type', '=', report_type)
-        ])
-        existing.write({'active': False})
-        
-        # Get Fitting appointment type
-        fitting_type = self.env['resonnocare.appointment.type'].search(['|',('name', '=', 'Fitting'),'|',('name','=','Order Cancel'),('name','=','Device Sale')], limit=1)
-        if not fitting_type:
-            fitting_type = self.env['resonnocare.appointment.type'].search([('name', 'ilike', 'fitting')], limit=1)
-        if not fitting_type:
-            raise ValidationError(_('Fitting appointment type not found.'))
-        
-        fitting_appointments = self.env['resonnocare.appointment'].search([
-            ('appointment_date', '>=', date_from),
-            ('appointment_date', '<=', date_to),
-            ('status', 'not in', ['cancelled', 'no_show']),
-            ('appointment_type_id', '=', fitting_type.id)
-        ])
-        
-        if not fitting_appointments:
-            raise ValidationError(_('No fitting appointments found for the selected date range.'))
-        
-        report_records = []
-        processed_sale_orders = set()
-        
-        for appointment in fitting_appointments:
-            sale_order = appointment.sale_order_id
-            if not sale_order:
-                continue
-            
-            if sale_order.id in processed_sale_orders:
-                continue
-            
-            processed_sale_orders.add(sale_order.id)
-            
-            # Get ONLY Hearing Aid (HA) products from the sale order
-            # Filter by item_type == 'ha' on the product template
-            sale_lines = sale_order.order_line.filtered(
-                lambda l: l.product_id 
-                and l.product_id.type in ['consu', 'service', 'combo']
-                and l.product_id.product_tmpl_id.item_type == 'ha'  # Only Hearing Aids
-            )
-            
-            if not sale_lines:
-                continue
-            
-            # Get all serial numbers for this sale order
-            serial_numbers = self._get_serial_numbers_from_sale_order(sale_order)
-            _logger.info("Sale Order %s - Found %s serial numbers: %s", sale_order.id, len(serial_numbers), serial_numbers)
-            
-            if serial_numbers:
-                # Create one record per serial number
-                for serial_no in serial_numbers:
-                    vals = self._compute_fitting_metrics(appointment, sale_order, serial_no, sale_lines)
-                    if vals:
-                        vals.update({
-                            'date_from': date_from,
-                            'date_to': date_to,
-                            'report_type': report_type,
-                            'is_total_row': False,
-                            'is_area_manager_total': False,
-                            'is_region_total': False,
-                        })
-                        report_records.append(vals)
-            else:
-                # No serial numbers, create one record with empty serial
-                vals = self._compute_fitting_metrics(appointment, sale_order, '', sale_lines)
-                if vals:
-                    vals.update({
-                        'date_from': date_from,
-                        'date_to': date_to,
-                        'report_type': report_type,
-                        'is_total_row': False,
-                        'is_area_manager_total': False,
-                        'is_region_total': False,
-                    })
-                    report_records.append(vals)
-        
-        if not report_records:
-            raise ValidationError(_('No fitting data with Hearing Aid products found for the selected date range.'))
-        
-        # Area Manager Totals
-        area_managers = fitting_appointments.mapped('clinic_id.area_manager_id')
-        for am in area_managers:
-            if not am:
-                continue
-            am_appointments = fitting_appointments.filtered(lambda a: a.clinic_id.area_manager_id.id == am.id)
-            if not am_appointments:
-                continue
-            am_vals = self._compute_aggregated_metrics(am_appointments)
-            am_vals.update({
-                'area_manager_id': am.id,
-                'area_manager_name': am.name,
-                'date_from': date_from,
-                'date_to': date_to,
-                'report_type': report_type,
-                'is_total_row': True,
-                'is_area_manager_total': True,
-                'is_region_total': False,
-                'clinic_id': False,
-                'serial_numbers': '',  # No serial numbers for total rows
-            })
-            report_records.append(am_vals)
-        
-        # Region Totals
-        regions = fitting_appointments.mapped('clinic_id.region')
-        for region in regions:
-            if not region:
-                continue
-            region_appointments = fitting_appointments.filtered(lambda a: a.clinic_id.region == region)
-            if not region_appointments:
-                continue
-            region_vals = self._compute_aggregated_metrics(region_appointments)
-            region_vals.update({
-                'region': region,
-                'date_from': date_from,
-                'date_to': date_to,
-                'report_type': report_type,
-                'is_total_row': True,
-                'is_area_manager_total': False,
-                'is_region_total': True,
-                'clinic_id': False,
-                'area_manager_id': False,
-                'area_manager_name': '',
-                'serial_numbers': '',  # No serial numbers for total rows
-            })
-            report_records.append(region_vals)
-        
-        if report_records:
-            self.create(report_records)
-            _logger.info("Created %s report records", len(report_records))
-        return {'type': 'ir.actions.client', 'tag': 'reload'}
-    
-    def _compute_fitting_metrics(self, appointment, sale_order, serial_no=None, sale_lines=None):
-        """Compute fitting metrics for a sale order, only for Hearing Aid products"""
-        vals = {}
-        vals['clinic_id'] = appointment.clinic_id.id
-        vals['clinic_name'] = appointment.clinic_id.name
-        vals['region'] = appointment.clinic_id.region
-        vals['area_manager_id'] = appointment.clinic_id.area_manager_id.id if appointment.clinic_id.area_manager_id else False
-        vals['area_manager_name'] = appointment.clinic_id.area_manager_id.name if appointment.clinic_id.area_manager_id else ''
-        vals['clinic_type'] = appointment.clinic_id.clinic_type
-        vals['cost_centre'] = appointment.clinic_id.name
-        vals['appointment_id'] = appointment.id
-        vals['fitting_date'] = appointment.appointment_date
-        vals['audiologist_id'] = appointment.audiologist_id.id if appointment.audiologist_id else False
-        vals['audiologist_name'] = appointment.audiologist_id.name if appointment.audiologist_id else ''
-        vals['client_id'] = appointment.patient_id.id
-        vals['client_code'] = appointment.patient_id.patient_id if appointment.patient_id else ''
-        vals['client_name'] = appointment.patient_id.name
-        vals['client_type'] = self._get_client_type(appointment)
-        vals['sale_order_id'] = sale_order.id
-        
-        # If sale_lines not provided, get only HA products
-        if sale_lines is None:
-            sale_lines = sale_order.order_line.filtered(
-                lambda l: l.product_id 
-                and l.product_id.type in ['consu', 'service', 'combo']
-                and l.product_id.product_tmpl_id.item_type == 'ha'
-            )
-        
-        # Aggregate all HA products into a single string
-        product_names = []
-        total_quantity = 0
-        total_unit_price = 0
-        total_discount = 0
-        total_discount_amount = 0
-        total_subtotal = 0
-        total_gross = 0
-        total_receivable = 0
-        
-        for line in sale_lines:
-            product_names.append(line.product_id.name or 'Hearing Aid')
-            qty = int(line.product_uom_qty) if line.product_uom_qty else 1
-            total_quantity += qty
-            
-            unit_price = line.price_unit or line.product_id.lst_price or 0.0
-            total_unit_price += unit_price * qty
-            
-            discount_percentage = line.discount or 0.0
-            subtotal = unit_price * qty
-            discount_amount = subtotal * (discount_percentage / 100)
-            
-            total_discount += discount_percentage
-            total_discount_amount += discount_amount
-            total_subtotal += subtotal - discount_amount
-            total_gross += subtotal
-            total_receivable += subtotal - discount_amount
-        
-        # Set the aggregated values
-        vals['equipment_type'] = ', '.join(product_names) if product_names else 'Hearing Aid'
-        vals['quantity'] = total_quantity
-        vals['unit_price'] = total_unit_price / max(len(sale_lines), 1)  # Average unit price
-        vals['discount'] = total_discount / max(len(sale_lines), 1)  # Average discount
-        vals['discount_amount'] = total_discount_amount
-        vals['subtotal'] = total_subtotal
-        vals['gross'] = total_gross
-        vals['total_amt_receivable'] = total_receivable
-        vals['weekly_target'] = self._get_weekly_target(appointment.clinic_id)
-        vals['status'] = appointment.status
-        
-        # If a specific serial number is provided, use it; otherwise keep as empty
-        vals['serial_numbers'] = serial_no or ''
-        
-        # Store first sale order line ID for reference
-        vals['sale_order_line_id'] = sale_lines[0].id if sale_lines else False
-        vals['product_id'] = sale_lines[0].product_id.id if sale_lines else False
-        
-        return vals
+        if not self.date_from or not self.date_to:
+            raise ValidationError(_('Please select valid date range.'))
+        if self.date_from > self.date_to:
+            raise ValidationError(_('Date From cannot be greater than Date To.'))
 
-    def _get_serial_numbers_from_sale_order(self, sale_order):
-        """Get all serial numbers from stock moves linked to a sale order"""
-        serial_numbers = []
-        
+        if self.report_format in ['excel', 'both']:
+            return self._generate_excel_report()
+        elif self.report_format == 'pdf':
+            return self._generate_pdf_report()
+        return False
+
+    # ------------------------------------------------------------------ #
+    #  SHARED HELPERS                                                    #
+    # ------------------------------------------------------------------ #
+    def _common_domain(self):
+        """Common clinic / region / AM filters for appointment search."""
+        domain = []
+        if self.area_manager_id:
+            domain.append(('clinic_id.area_manager_id', '=', self.area_manager_id.id))
+        if self.region:
+            domain.append(('clinic_id.region', '=', self.region))
+        if self.clinic_ids:
+            domain.append(('clinic_id', 'in', self.clinic_ids.ids))
+        return domain
+
+    def _is_binaural(self, line):
+        """Return True if the product template is flagged as binaural."""
+        return bool(
+            line.product_id
+            and line.product_id.product_tmpl_id.is_binaural
+        )
+
+    def _calculate_discount(self, line, gross_mrp):
+        """Calculate discount percentage and amount from sale order line."""
+        discount_percent = 0.0
+        discount_amount = 0.0
+
+        list_price = line.product_id.lst_price or line.price_unit
+        unit_price = line.price_unit
+        quantity = line.product_uom_qty
+
+        if hasattr(line, 'discount_type'):
+            if line.discount_type == 'percent':
+                discount_percent = line.discount or 0.0
+                discount_amount = (gross_mrp * discount_percent) / 100
+            elif line.discount_type == 'fixed':
+                discount_fixed = line.discount_fixed or 0.0
+                discount_amount = discount_fixed
+                discount_percent = (discount_amount / gross_mrp * 100) if gross_mrp > 0 else 0.0
+        else:
+            if list_price > 0 and unit_price < list_price:
+                discount_percent = ((list_price - unit_price) / list_price) * 100
+                discount_amount = gross_mrp - (quantity * unit_price)
+
+        return discount_percent, discount_amount
+
+    def _get_invoice_details(self, sale_order):
+        """Get all invoice names and dates from sale order."""
+        invoice_names = []
+        invoice_dates = []
+
+        if sale_order:
+            invoices = sale_order.invoice_ids.filtered(
+                lambda inv: inv.move_type == 'out_invoice' and inv.state != 'cancel'
+            )
+            if not invoices:
+                invoices = self.env['account.move'].search([
+                    ('move_type', '=', 'out_invoice'),
+                    ('state', '!=', 'cancel'),
+                    ('invoice_line_ids.sale_line_ids.order_id', '=', sale_order.id)
+                ])
+            if invoices:
+                invoices = invoices.sorted(
+                    key=lambda inv: inv.invoice_date or inv.date or inv.create_date
+                )
+                for invoice in invoices:
+                    if invoice.name:
+                        invoice_names.append(invoice.name)
+                    if invoice.invoice_date:
+                        invoice_dates.append(invoice.invoice_date.strftime('%d-%b-%Y'))
+                    elif invoice.date:
+                        invoice_dates.append(invoice.date.strftime('%d-%b-%Y'))
+
+        return (', '.join(invoice_names) if invoice_names else '',
+                ', '.join(invoice_dates) if invoice_dates else '')
+
+    def _get_final_invoice(self, sale_order):
+        """Get final invoice name from resonnocare.final.invoice model."""
         if not sale_order:
-            return serial_numbers
-        
-        # Get all sale order lines
-        for sale_line in sale_order.order_line:
-            # Get stock moves from each sale order line's move_ids
-            for move in sale_line.move_ids:
-                # Check if the move is done or assigned (has serial numbers)
-                if move.state in ['done', 'assigned']:
-                    for move_line in move.move_line_ids:
-                        if move_line.lot_id and move_line.lot_id.name:
-                            serial_numbers.append(move_line.lot_id.name)
-        
-        # Remove duplicates while preserving order
-        serial_numbers = list(dict.fromkeys(serial_numbers))
-        
-        return serial_numbers
-    
-    def _get_client_type(self, appointment):
-        if not appointment.patient_id:
-            return 'new'
-        previous = self.env['resonnocare.appointment'].search([
-            ('patient_id', '=', appointment.patient_id.id),
-            ('appointment_date', '<', appointment.appointment_date),
-            ('status', 'not in', ['cancelled', 'no_show'])
+            return ''
+        final_invoice = self.env['resonnocare.final.invoice'].sudo().search([
+            ('sale_order_id', '=', sale_order.id)
         ], limit=1)
-        if previous:
-            last = self.env['resonnocare.appointment'].search([
-                ('patient_id', '=', appointment.patient_id.id),
-                ('appointment_date', '<', appointment.appointment_date),
-                ('status', 'not in', ['cancelled', 'no_show'])
-            ], order='appointment_date desc', limit=1)
-            if last and (appointment.appointment_date - last.appointment_date).days > 365:
-                return 'renew'
-            return 'existing'
-        return 'new'
-    
-    def _get_weekly_target(self, clinic):
-        if clinic.clinic_type == 'sis':
-            return 50000.0
-        elif clinic.clinic_type == 'coco':
-            return 30000.0
-        return 20000.0
-    
-    def _compute_aggregated_metrics(self, appointments):
-        """Compute aggregated metrics for a group of appointments"""
-        aggregated = {}
-        numeric_fields = [
-            'quantity', 'unit_price', 'discount_amount', 'subtotal',
-            'gross', 'total_amt_receivable', 'weekly_target'
-        ]
-        
-        # Track processed sale orders to avoid double counting
-        processed_sale_orders = set()
-        
-        for appointment in appointments:
-            sale_order = appointment.sale_order_id
+        return final_invoice.name or '' if final_invoice else ''
+
+    def _get_serial_numbers_for_sale_order(self, sale_order):
+        """Get all serial numbers from deliveries grouped by product."""
+        serials_by_product = {}
+        if not sale_order:
+            return serials_by_product
+
+        pickings = sale_order.picking_ids.filtered(
+            lambda p: p.state == 'done' and p.picking_type_code == 'outgoing'
+        )
+
+        for picking in pickings:
+            for move_line in picking.move_line_ids:
+                product_id = move_line.product_id.id
+                serials_by_product.setdefault(product_id, [])
+                serial = ''
+                if move_line.lot_id:
+                    serial = move_line.lot_id.name
+                elif move_line.lot_name:
+                    serial = move_line.lot_name
+                if serial:
+                    serials_by_product[product_id].append(serial)
+        return serials_by_product
+
+    def _is_ha_product(self, line):
+        """Return True if the sale-order line's product is item_type='ha'."""
+        if not line.product_id:
+            return False
+        item_type = getattr(line.product_id, 'item_type', False) or \
+                    getattr(line.product_id.product_tmpl_id, 'item_type', False)
+        return item_type == 'ha'
+
+    def _build_rows_for_order(self, sale_order, entry_type, base_data):
+        """
+        Given a sale order and some base info, build a flat list of row dicts
+        (one per HA sale-order line), distributing serial numbers correctly.
+        """
+        if not sale_order:
+            return []
+
+        invoice_names, invoice_dates = self._get_invoice_details(sale_order)
+        final_invoice = self._get_final_invoice(sale_order)
+        serials_by_product = self._get_serial_numbers_for_sale_order(sale_order)
+        used_serials = {}
+
+        rows = []
+        for line in sale_order.order_line:
+            if not self._is_ha_product(line):
+                continue
+
+            pid = line.product_id.id
+            used_serials.setdefault(pid, [])
+            available = [s for s in serials_by_product.get(pid, [])
+                         if s not in used_serials[pid]]
+            qty_needed = int(line.product_uom_qty or 0)
+            assigned = available[:qty_needed]
+            used_serials[pid].extend(assigned)
+
+            list_price = line.product_id.lst_price or line.price_unit
+            is_binaural = self._is_binaural(line)
+
+            # Gross MRP: binaural -> list_price once; normal -> qty * list_price
+            if is_binaural:
+                gross_mrp = list_price
+            else:
+                gross_mrp = line.product_uom_qty * list_price
+
+            disc_pct, disc_amt = self._calculate_discount(line, gross_mrp)
+
+            # Gross Sale = Gross MRP - Discount Amount
+            gross_sale = gross_mrp - disc_amt
+
+            row = dict(base_data)
+            row.update({
+                'entry_type': entry_type,
+                'description': line.product_id.name,
+                'quantity': line.product_uom_qty,
+                'unit_price': line.price_unit,
+                'gross_mrp': gross_mrp,
+                'discount_pct': disc_pct,
+                'discount_amt': disc_amt,
+                'sale': gross_sale,
+                'invoice_name': invoice_names,
+                'invoice_date': invoice_dates,
+                'final_invoice': final_invoice,
+                'serial_numbers': ', '.join(assigned),
+                'sale_order_id': sale_order.id,
+            })
+            rows.append(row)
+        return rows
+
+    # ------------------------------------------------------------------ #
+    #  DATA COLLECTORS                                                   #
+    # ------------------------------------------------------------------ #
+    def _get_fitting_data(self):
+        """Completed fitting appointments -> flat list of dicts."""
+        fitting_type = self.env['resonnocare.appointment.type'].search(
+            [('name', 'ilike', 'fitting')], limit=1
+        )
+        if not fitting_type:
+            raise ValidationError(_('Fitting appointment type not found. Please configure it in Masters.'))
+
+        domain = [
+            ('appointment_type_id', '=', fitting_type.id),
+            ('status', '=', 'completed'),
+            ('appointment_date', '>=', self.date_from),
+            ('appointment_date', '<=', self.date_to),
+        ] + self._common_domain()
+
+        appointments = self.env['resonnocare.appointment'].search(domain)
+        rows = []
+        for appt in appointments:
+            sale_order = appt.sale_order_id or appt.parent_appointment_id.sale_order_id
             if not sale_order:
                 continue
-            
-            # Skip if this sale order was already processed
-            if sale_order.id in processed_sale_orders:
+            base = {
+                'date': appt.appointment_date,
+                'clinic': appt.clinic_id,
+                'patient_code': appt.patient_id.patient_id or '',
+                'patient_name': appt.patient_id.name or '',
+                'audiologist': appt.audiologist_id.name or '',
+                'status': 'Completed',
+            }
+            rows.extend(self._build_rows_for_order(sale_order, 'Fitting', base))
+        return rows
+
+    def _get_device_sale_data(self):
+        """Non-fitting completed appointments that resulted in a product sale."""
+        fitting_type = self.env['resonnocare.appointment.type'].search(
+            [('name', 'ilike', 'fitting')], limit=1
+        )
+        domain = [
+            ('status', '=', 'completed'),
+            ('appointment_date', '>=', self.date_from),
+            ('appointment_date', '<=', self.date_to),
+        ]
+        if fitting_type:
+            domain.append(('appointment_type_id', '!=', fitting_type.id))
+        domain += self._common_domain()
+
+        appointments = self.env['resonnocare.appointment'].search(domain)
+        rows = []
+        for appt in appointments:
+            sale_order = appt.sale_order_id or appt.parent_appointment_id.sale_order_id
+            if not sale_order:
                 continue
-            processed_sale_orders.add(sale_order.id)
-            
-            # Get only HA products
-            sale_lines = sale_order.order_line.filtered(
-                lambda l: l.product_id 
-                and l.product_id.type in ['consu', 'service', 'combo']
-                and l.product_id.product_tmpl_id.item_type == 'ha'
-            )
-            
-            if not sale_lines:
+
+            # 1. EXCLUSION RULE: Check if the device sale appointment has a completed fitting appointment
+            if appt.fitting_appointment_ids:
+                completed_fittings = appt.fitting_appointment_ids.filtered(
+                    lambda f: f.status == 'completed'
+                )
+                if completed_fittings:
+                    _logger.info("Excluding Device Sale Appointment %s because it has a completed Fitting.", appt.id)
+                    continue  # Skip this device sale entirely
+
+            # 2. STATUS LOGIC: Check if SCM Order is present
+            if appt.scm_order_id:
+                status_text = 'Fitting Pending'
+            else:
+                status_text = 'Completed'
+
+            base = {
+                'date': appt.appointment_date,
+                'clinic': appt.clinic_id,
+                'patient_code': appt.patient_id.patient_id or '',
+                'patient_name': appt.patient_id.name or '',
+                'audiologist': appt.audiologist_id.name or '',
+                'status': status_text,
+            }
+            rows.extend(self._build_rows_for_order(sale_order, 'Device Sale', base))
+        return rows
+
+    def _get_order_cancellation_data(self):
+        """
+        Fetch 'Order Cancel' appointments.
+        Includes all statuses EXCEPT 'no_show' and 'cancelled'.
+        """
+        cancel_type = self.env['resonnocare.appointment.type'].search(
+            [('name', 'ilike', 'Order Cancel')], limit=1
+        )
+
+        domain = [
+            ('status', 'not in', ['no_show', 'cancelled']),
+            ('appointment_date', '>=', self.date_from),
+            ('appointment_date', '<=', self.date_to),
+        ]
+
+        if cancel_type:
+            domain.append(('appointment_type_id', '=', cancel_type.id))
+        else:
+            domain.append(('appointment_type_id.name', 'ilike', 'Order Cancel'))
+
+        domain += self._common_domain()
+
+        appointments = self.env['resonnocare.appointment'].search(domain)
+        rows = []
+        for appt in appointments:
+            target_order = getattr(appt, 'return_order_id', False) or appt.sale_order_id or appt.parent_appointment_id.sale_order_id
+            if not target_order:
                 continue
-            
-            # Get base metrics for the sale order (without serial number)
-            vals = self._compute_fitting_metrics(appointment, sale_order, '', sale_lines)
-            
-            # Sum numeric fields
-            for key, value in vals.items():
-                if key in numeric_fields and value is not None:
-                    aggregated[key] = aggregated.get(key, 0) + value
-            
-            # For equipment_type, collect all product names
-            if 'equipment_type' in vals and vals['equipment_type']:
-                if 'equipment_type' not in aggregated:
-                    aggregated['equipment_type'] = []
-                aggregated['equipment_type'].append(vals['equipment_type'])
-        
-        # Convert equipment_type list to string
-        if 'equipment_type' in aggregated and isinstance(aggregated['equipment_type'], list):
-            # Get unique product names
-            unique_products = set()
-            for eq_type in aggregated['equipment_type']:
-                for product in eq_type.split(', '):
-                    unique_products.add(product)
-            aggregated['equipment_type'] = ', '.join(sorted(unique_products))
-        
-        aggregated['client_name'] = 'Total'
-        return aggregated
-    
-    def action_view_appointment(self):
-        self.ensure_one()
+
+            base = {
+                'date': appt.appointment_date,
+                'clinic': appt.clinic_id,
+                'patient_code': appt.patient_id.patient_id or '',
+                'patient_name': appt.patient_id.name or '',
+                'audiologist': appt.audiologist_id.name or '',
+                'status': 'Order Cancel',
+            }
+
+            order_rows = self._build_rows_for_order(target_order, 'Order Cancellation', base)
+            rows.extend(order_rows)
+        return rows
+
+    # ------------------------------------------------------------------ #
+    #  GROUPING                                                          #
+    # ------------------------------------------------------------------ #
+    def _group_entries(self, rows):
+        """
+        Returns nested dict sorted by region -> asm -> clinic:
+          { region: { asm: { clinic_id: {'clinic': clinic, 'rows': [...] } } } }
+        """
+        grouped = {}
+        for r in rows:
+            clinic = r['clinic']
+            region = (clinic.region if clinic and clinic.region else 'Unassigned Region')
+            asm = (clinic.area_manager_id.name
+                   if clinic and clinic.area_manager_id else 'Unassigned ASM')
+            key_clinic = clinic.id if clinic else 0
+
+            grouped.setdefault(region, {})
+            grouped[region].setdefault(asm, {})
+            grouped[region][asm].setdefault(key_clinic, {'clinic': clinic, 'rows': []})
+            grouped[region][asm][key_clinic]['rows'].append(r)
+
+        ordered = {}
+        for region in sorted(grouped.keys()):
+            ordered[region] = {}
+            for asm in sorted(grouped[region].keys()):
+                clinics = grouped[region][asm]
+                ordered[region][asm] = dict(sorted(
+                    clinics.items(),
+                    key=lambda kv: (kv[1]['clinic'].name if kv[1]['clinic'] else '')
+                ))
+        return ordered
+
+    # ------------------------------------------------------------------ #
+    #  BUCKET BUILDER (for top summaries)                                #
+    # ------------------------------------------------------------------ #
+    def _build_summary_buckets(self, rows):
+        """
+        Build type-wise buckets keyed by ASM / Region / India.
+
+        Returns:
+          asm_summary    : { asm_name   : {entry_type: [rows]} }
+          region_summary : { region_name: {entry_type: [rows]} }
+          india_bucket   : {entry_type: [rows]}
+        """
+        asm_summary = {}
+        region_summary = {}
+        india_bucket = {}
+
+        for r in rows:
+            clinic = r['clinic']
+            region = (clinic.region if clinic and clinic.region else 'Unassigned Region')
+            asm = (clinic.area_manager_id.name
+                   if clinic and clinic.area_manager_id else 'Unassigned ASM')
+            etype = r['entry_type']
+
+            asm_summary.setdefault(asm, {}).setdefault(etype, []).append(r)
+            region_summary.setdefault(region, {}).setdefault(etype, []).append(r)
+            india_bucket.setdefault(etype, []).append(r)
+
+        return asm_summary, region_summary, india_bucket
+
+    # ------------------------------------------------------------------ #
+    #  EXCEL REPORT                                                      #
+    # ------------------------------------------------------------------ #
+    def _generate_excel_report(self):
+        fitting_rows = self._get_fitting_data()
+        device_rows = self._get_device_sale_data()
+        cancel_rows = self._get_order_cancellation_data()
+
+        all_rows = fitting_rows + device_rows + cancel_rows
+        if not all_rows:
+            raise ValidationError(_('No data found for the selected criteria.'))
+
+        grouped = self._group_entries(all_rows)
+        asm_summary, region_summary, india_bucket = self._build_summary_buckets(all_rows)
+
+        output = io.BytesIO()
+        workbook = xlsxwriter.Workbook(output)
+        worksheet = workbook.add_worksheet(self.report_type.upper())
+
+        # ---------------- Formats ----------------
+        header_format = workbook.add_format({
+            'bold': True, 'text_wrap': True, 'valign': 'vcenter',
+            'align': 'center', 'fg_color': '#D9E1F2', 'border': 1, 'font_size': 10
+        })
+        text_format = workbook.add_format({'border': 1, 'font_size': 10, 'text_wrap': True})
+        date_format = workbook.add_format({'border': 1, 'font_size': 10, 'num_format': 'dd-mmm-yyyy'})
+        number_format = workbook.add_format({'num_format': '#,##0', 'border': 1, 'font_size': 10})
+        currency_format = workbook.add_format({'num_format': '#,##0.00', 'border': 1, 'font_size': 10})
+        percent_format = workbook.add_format({'num_format': '0.00%', 'border': 1, 'font_size': 10})
+
+        cancel_format = workbook.add_format({'border': 1, 'font_size': 10, 'fg_color': '#FFC0C0'})
+
+        region_format = workbook.add_format({
+            'bold': True, 'font_size': 12, 'bg_color': '#4472C4',
+            'font_color': 'white', 'border': 1, 'align': 'left'
+        })
+        asm_format = workbook.add_format({
+            'bold': True, 'font_size': 11, 'bg_color': '#8EA9DB',
+            'border': 1, 'align': 'left'
+        })
+        clinic_format = workbook.add_format({
+            'bold': True, 'font_size': 10, 'bg_color': '#D9E1F2',
+            'border': 1, 'align': 'left'
+        })
+        clinic_total_format = workbook.add_format({
+            'bold': True, 'bg_color': '#FFF2CC', 'border': 1,
+            'num_format': '#,##0.00', 'font_size': 10
+        })
+        asm_total_format = workbook.add_format({
+            'bold': True, 'bg_color': '#FFD966', 'border': 1,
+            'num_format': '#,##0.00', 'font_size': 10
+        })
+        region_total_format = workbook.add_format({
+            'bold': True, 'bg_color': '#ED7D31', 'font_color': 'white',
+            'border': 1, 'num_format': '#,##0.00', 'font_size': 11
+        })
+        grand_total_format = workbook.add_format({
+            'bold': True, 'bg_color': '#000000', 'font_color': 'white',
+            'border': 1, 'num_format': '#,##0.00', 'font_size': 12
+        })
+        title_format = workbook.add_format({
+            'bold': True, 'font_size': 14, 'align': 'center', 'valign': 'vcenter'
+        })
+
+        # Summary row formats
+        summary_fitting_fmt = workbook.add_format({
+            'bold': True, 'bg_color': '#C6EFCE', 'border': 1,
+            'font_size': 10, 'num_format': '#,##0.00'
+        })
+        summary_pending_fmt = workbook.add_format({
+            'bold': True, 'bg_color': '#FFEB9C', 'border': 1,
+            'font_size': 10, 'num_format': '#,##0.00'
+        })
+        summary_cancel_fmt = workbook.add_format({
+            'bold': True, 'bg_color': '#FFC7CE', 'border': 1,
+            'font_size': 10, 'num_format': '#,##0.00'
+        })
+
+        headers = [
+            'Store Name', 'StoreCode', 'City', 'State', 'Area Manager', 'Region', 'Clinic Type', 'Opening Date',
+            'Entry Type', 'Date', 'Audiologist', 'Patient Code', 'Patient Name',
+            'Description Of Item', 'Qty', 'MRP (Unit)', 'Gross MRP (Rs.)',
+            'Discount (%)', 'Discount Amt (Rs.)', 'Gross Sale (Rs.)',
+            'Invoice Name', 'Invoice Date', 'Final Invoice',
+            'Serial Numbers', 'Status'
+        ]
+
+        widths = [
+            25, 15, 15, 15, 20, 15, 15, 15,
+            18, 14, 20, 14, 25, 35, 8, 14, 16, 12, 16, 18,
+            28, 20, 20, 25, 16
+        ]
+
+        # Title
+        title = (f'Fitting / Device Sale / Cancellation Report  '
+                 f'{self.date_from:%d %b %Y} - {self.date_to:%d %b %Y}')
+        if self.area_manager_id:
+            title += f' - AM: {self.area_manager_id.name}'
+        if self.region:
+            title += f' - Region: {self.region}'
+        worksheet.merge_range(0, 0, 0, len(headers) - 1, title, title_format)
+
+        for c, (h, w) in enumerate(zip(headers, widths)):
+            worksheet.write(1, c, h, header_format)
+            worksheet.set_column(c, c, w)
+
+        row = 2
+
+        # ---------------- Row writers ----------------
+        def write_entry(entry):
+            nonlocal row
+            entry_type = entry['entry_type']
+            row_fmt = cancel_format if entry_type == 'Order Cancellation' else text_format
+            clinic = entry['clinic']
+
+            store_name = clinic.name if clinic else ''
+            store_code = getattr(clinic, 'code', getattr(clinic, 'store_code', '')) if clinic else ''
+            city = getattr(clinic, 'city', '') if clinic else ''
+            state = clinic.state_id.name if clinic and hasattr(clinic, 'state_id') and clinic.state_id else ''
+            area_manager = clinic.area_manager_id.name if clinic and clinic.area_manager_id else ''
+            region = clinic.region if clinic else ''
+            clinic_type = getattr(clinic, 'clinic_type', '') if clinic else ''
+            opening_date = getattr(clinic, 'opening_date', getattr(clinic, 'date_open', '')) if clinic else ''
+
+            values = [
+                store_name, store_code, city, state, area_manager, region, clinic_type, opening_date,
+                entry_type,
+                entry['date'],
+                entry['audiologist'],
+                entry['patient_code'],
+                entry['patient_name'],
+                entry['description'],
+                entry['quantity'],
+                entry['unit_price'],
+                entry['gross_mrp'],
+                (entry['discount_pct'] / 100) if entry['discount_pct'] else 0,
+                entry['discount_amt'],
+                entry['sale'],
+                entry['invoice_name'],
+                entry['invoice_date'],
+                entry['final_invoice'],
+                entry['serial_numbers'],
+                entry['status'],
+            ]
+
+            for c, v in enumerate(values):
+                if c == 7:  # Opening Date
+                    worksheet.write(row, c, v or '', date_format)
+                elif c == 9:  # Appointment Date
+                    worksheet.write(row, c, v or '', date_format)
+                elif c == 14:  # Qty
+                    worksheet.write(row, c, v or 0, number_format)
+                elif c in (15, 16, 18, 19):  # Monetary values
+                    worksheet.write(row, c, v or 0, currency_format)
+                elif c == 17:  # Discount %
+                    worksheet.write(row, c, v or 0, percent_format)
+                else:
+                    worksheet.write(row, c, v if v is not None else '', row_fmt)
+            row += 1
+
+        def write_total(label, entries, fmt):
+            nonlocal row
+            qty = sum(e['quantity'] or 0 for e in entries)
+            gross = sum(e['gross_mrp'] or 0 for e in entries)
+            disc = sum(e['discount_amt'] or 0 for e in entries)
+            sale = sum(e['sale'] or 0 for e in entries)
+
+            worksheet.merge_range(row, 0, row, 12, label, fmt)
+            worksheet.write(row, 13, 'TOTAL', fmt)
+            worksheet.write(row, 14, qty, fmt)
+            worksheet.write(row, 15, '', fmt)
+            worksheet.write(row, 16, gross, fmt)
+            worksheet.write(row, 17, '', fmt)
+            worksheet.write(row, 18, disc, fmt)
+            worksheet.write(row, 19, sale, fmt)
+            for c in range(20, len(headers)):
+                worksheet.write_blank(row, c, None, fmt)
+            row += 1
+
+        def write_clinic_summary_row(label, entries, fmt):
+            """Compact summary row (Completed Fitting / Pending Fitting / Total Order Cancel)."""
+            nonlocal row
+            qty = sum(e['quantity'] or 0 for e in entries)
+            gross = sum(e['gross_mrp'] or 0 for e in entries)
+            disc = sum(e['discount_amt'] or 0 for e in entries)
+            sale = sum(e['sale'] or 0 for e in entries)
+            count = len(entries)
+
+            worksheet.merge_range(row, 0, row, 12, label, fmt)
+            worksheet.write(row, 13, f'{count} Order(s)', fmt)
+            worksheet.write(row, 14, qty, fmt)
+            worksheet.write(row, 15, '', fmt)
+            worksheet.write(row, 16, gross, fmt)
+            worksheet.write(row, 17, '', fmt)
+            worksheet.write(row, 18, disc, fmt)
+            worksheet.write(row, 19, sale, fmt)
+            for c in range(20, len(headers)):
+                worksheet.write_blank(row, c, None, fmt)
+            row += 1
+
+        def write_summary_block(block_title, bucket, header_fmt):
+            """
+            Prints a header + 3 summary rows.
+            bucket = {'Fitting': [...], 'Device Sale': [...], 'Order Cancellation': [...]}
+            """
+            nonlocal row
+            worksheet.merge_range(row, 0, row, len(headers) - 1, block_title, header_fmt)
+            row += 1
+            write_clinic_summary_row('COMPLETED FITTING',
+                                     bucket.get('Fitting', []), summary_fitting_fmt)
+            write_clinic_summary_row('PENDING FITTING',
+                                     bucket.get('Device Sale', []), summary_pending_fmt)
+            write_clinic_summary_row('TOTAL ORDER CANCEL',
+                                     bucket.get('Order Cancellation', []), summary_cancel_fmt)
+
+        # ---------------- TOP SUMMARY: ASM / Region / India ----------------
+        worksheet.merge_range(row, 0, row, len(headers) - 1,
+                              'SUMMARY BY AREA SALES MANAGER', asm_format)
+        row += 1
+        for asm_name in sorted(asm_summary.keys()):
+            write_summary_block(f'ASM SUMMARY - {asm_name}',
+                                asm_summary[asm_name], clinic_format)
+
+        worksheet.merge_range(row, 0, row, len(headers) - 1,
+                              'SUMMARY BY REGION', region_format)
+        row += 1
+        for region_name in sorted(region_summary.keys()):
+            write_summary_block(f'REGION SUMMARY - {region_name}',
+                                region_summary[region_name], clinic_format)
+
+        worksheet.merge_range(row, 0, row, len(headers) - 1,
+                              'INDIA TOTAL', grand_total_format)
+        row += 1
+        write_clinic_summary_row('COMPLETED FITTING',
+                                 india_bucket.get('Fitting', []), summary_fitting_fmt)
+        write_clinic_summary_row('PENDING FITTING',
+                                 india_bucket.get('Device Sale', []), summary_pending_fmt)
+        write_clinic_summary_row('TOTAL ORDER CANCEL',
+                                 india_bucket.get('Order Cancellation', []), summary_cancel_fmt)
+
+        row += 1  # blank spacer before the detail body
+
+        # ---------------- Hierarchical detail output ----------------
+        type_order = {'Fitting': 0, 'Device Sale': 1, 'Order Cancellation': 2}
+
+        for region_name, asms in grouped.items():
+            region_rows_all = []
+
+            worksheet.merge_range(row, 0, row, len(headers) - 1,
+                                  f'REGION : {region_name}', region_format)
+            row += 1
+
+            for asm, clinics in asms.items():
+                asm_rows_all = []
+
+                worksheet.merge_range(row, 0, row, len(headers) - 1,
+                                      f'AREA SALES MANAGER : {asm}', asm_format)
+                row += 1
+
+                for clinic_key, cdata in clinics.items():
+                    clinic = cdata['clinic']
+                    entries = cdata['rows']
+                    clinic_name = clinic.name if clinic else 'No Clinic'
+
+                    fitting_entries = [e for e in entries if e['entry_type'] == 'Fitting']
+                    pending_entries = [e for e in entries if e['entry_type'] == 'Device Sale']
+                    cancel_entries = [e for e in entries if e['entry_type'] == 'Order Cancellation']
+
+                    worksheet.merge_range(row, 0, row, len(headers) - 1,
+                                          f'CLINIC : {clinic_name}', clinic_format)
+                    row += 1
+
+                    entries.sort(key=lambda e: (type_order.get(e['entry_type'], 9),
+                                                e['date'] or self.date_from))
+
+                    for e in entries:
+                        write_entry(e)
+
+                    # 3 summary rows FIRST
+                    write_clinic_summary_row(
+                        f'COMPLETED FITTING - {clinic_name}',
+                        fitting_entries, summary_fitting_fmt)
+                    write_clinic_summary_row(
+                        f'PENDING FITTING - {clinic_name}',
+                        pending_entries, summary_pending_fmt)
+                    write_clinic_summary_row(
+                        f'TOTAL ORDER CANCEL - {clinic_name}',
+                        cancel_entries, summary_cancel_fmt)
+
+                    # CLINIC TOTAL LAST
+                    write_total(f'CLINIC TOTAL - {clinic_name}', entries, clinic_total_format)
+
+                    asm_rows_all.extend(entries)
+                    region_rows_all.extend(entries)
+
+                write_total(f'ASM TOTAL - {asm}', asm_rows_all, asm_total_format)
+
+            write_total(f'REGION TOTAL - {region_name}', region_rows_all, region_total_format)
+
+        # Grand total (all rows)
+        write_total('GRAND TOTAL', all_rows, grand_total_format)
+
+        workbook.close()
+
+        # ---------------- Save attachment ----------------
+        file_data = output.getvalue()
+        file_name = (f"{self.file_name}_{self.report_type}_"
+                     f"{self.date_from:%Y%m%d}_{self.date_to:%Y%m%d}.xlsx")
+        attachment = self.env['ir.attachment'].create({
+            'name': file_name,
+            'type': 'binary',
+            'datas': base64.b64encode(file_data),
+            'mimetype': ('application/vnd.openxmlformats-officedocument'
+                         '.spreadsheetml.sheet'),
+            'res_model': self._name,
+            'res_id': self.id,
+        })
         return {
-            'type': 'ir.actions.act_window',
-            'name': 'Appointment',
-            'res_model': 'resonnocare.appointment',
-            'view_mode': 'form',
-            'res_id': self.appointment_id.id,
-            'target': 'current'
+            'type': 'ir.actions.act_url',
+            'url': f'/web/content/{attachment.id}?download=true',
+            'target': 'new',
         }
-    
-    def action_archive(self):
-        """Archive selected records"""
-        self.write({'active': False})
-    
-    def action_unarchive(self):
-        """Unarchive selected records"""
-        self.write({'active': True})
+
+    # ------------------------------------------------------------------ #
+    #  PDF (placeholder)                                                 #
+    # ------------------------------------------------------------------ #
+    def _generate_pdf_report(self):
+        raise ValidationError(_('PDF report generation is not yet implemented. '
+                                'Please use Excel format.'))
