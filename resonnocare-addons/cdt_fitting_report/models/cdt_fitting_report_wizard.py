@@ -87,7 +87,14 @@ class CdtFittingReportWizard(models.TransientModel):
             domain.append(('clinic_id', 'in', self.clinic_ids.ids))
         return domain
 
-    def _calculate_discount(self, line):
+    def _is_binaural(self, line):
+        """Return True if the product template is flagged as binaural."""
+        return bool(
+            line.product_id
+            and line.product_id.product_tmpl_id.is_binaural
+        )
+
+    def _calculate_discount(self, line, gross_mrp):
         """Calculate discount percentage and amount from sale order line."""
         discount_percent = 0.0
         discount_amount = 0.0
@@ -95,7 +102,6 @@ class CdtFittingReportWizard(models.TransientModel):
         list_price = line.product_id.lst_price or line.price_unit
         unit_price = line.price_unit
         quantity = line.product_uom_qty
-        gross_mrp = quantity * list_price
 
         if hasattr(line, 'discount_type'):
             if line.discount_type == 'percent':
@@ -209,8 +215,18 @@ class CdtFittingReportWizard(models.TransientModel):
             used_serials[pid].extend(assigned)
 
             list_price = line.product_id.lst_price or line.price_unit
-            gross_mrp = line.product_uom_qty * list_price
-            disc_pct, disc_amt = self._calculate_discount(line)
+            is_binaural = self._is_binaural(line)
+
+            # Gross MRP: binaural -> list_price once; normal -> qty * list_price
+            if is_binaural:
+                gross_mrp = list_price
+            else:
+                gross_mrp = line.product_uom_qty * list_price
+
+            disc_pct, disc_amt = self._calculate_discount(line, gross_mrp)
+
+            # Gross Sale = Gross MRP - Discount Amount
+            gross_sale = gross_mrp - disc_amt
 
             row = dict(base_data)
             row.update({
@@ -221,7 +237,7 @@ class CdtFittingReportWizard(models.TransientModel):
                 'gross_mrp': gross_mrp,
                 'discount_pct': disc_pct,
                 'discount_amt': disc_amt,
-                'sale': line.price_subtotal,
+                'sale': gross_sale,
                 'invoice_name': invoice_names,
                 'invoice_date': invoice_dates,
                 'final_invoice': final_invoice,
@@ -294,14 +310,14 @@ class CdtFittingReportWizard(models.TransientModel):
                 )
                 if completed_fittings:
                     _logger.info("Excluding Device Sale Appointment %s because it has a completed Fitting.", appt.id)
-                    continue # Skip this device sale entirely
+                    continue  # Skip this device sale entirely
 
             # 2. STATUS LOGIC: Check if SCM Order is present
             if appt.scm_order_id:
                 status_text = 'Fitting Pending'
             else:
                 status_text = 'Completed'
-            
+
             base = {
                 'date': appt.appointment_date,
                 'clinic': appt.clinic_id,
@@ -321,13 +337,13 @@ class CdtFittingReportWizard(models.TransientModel):
         cancel_type = self.env['resonnocare.appointment.type'].search(
             [('name', 'ilike', 'Order Cancel')], limit=1
         )
-        
+
         domain = [
             ('status', 'not in', ['no_show', 'cancelled']),
             ('appointment_date', '>=', self.date_from),
             ('appointment_date', '<=', self.date_to),
         ]
-        
+
         if cancel_type:
             domain.append(('appointment_type_id', '=', cancel_type.id))
         else:
@@ -415,7 +431,7 @@ class CdtFittingReportWizard(models.TransientModel):
         number_format = workbook.add_format({'num_format': '#,##0', 'border': 1, 'font_size': 10})
         currency_format = workbook.add_format({'num_format': '#,##0.00', 'border': 1, 'font_size': 10})
         percent_format = workbook.add_format({'num_format': '0.00%', 'border': 1, 'font_size': 10})
-        
+
         cancel_format = workbook.add_format({'border': 1, 'font_size': 10, 'fg_color': '#FFC0C0'})
 
         region_format = workbook.add_format({
@@ -450,7 +466,20 @@ class CdtFittingReportWizard(models.TransientModel):
             'bold': True, 'font_size': 14, 'align': 'center', 'valign': 'vcenter'
         })
 
-        # Removed the duplicate clinic, region, and area_manager from the end
+        # Summary row formats (three pre-clinic rows)
+        summary_fitting_fmt = workbook.add_format({
+            'bold': True, 'bg_color': '#C6EFCE', 'border': 1,
+            'font_size': 10, 'num_format': '#,##0.00'
+        })
+        summary_pending_fmt = workbook.add_format({
+            'bold': True, 'bg_color': '#FFEB9C', 'border': 1,
+            'font_size': 10, 'num_format': '#,##0.00'
+        })
+        summary_cancel_fmt = workbook.add_format({
+            'bold': True, 'bg_color': '#FFC7CE', 'border': 1,
+            'font_size': 10, 'num_format': '#,##0.00'
+        })
+
         headers = [
             'Store Name', 'StoreCode', 'City', 'State', 'Area Manager', 'Region', 'Clinic Type', 'Opening Date',
             'Entry Type', 'Date', 'Audiologist', 'Patient Code', 'Patient Name',
@@ -459,7 +488,7 @@ class CdtFittingReportWizard(models.TransientModel):
             'Invoice Name', 'Invoice Date', 'Final Invoice',
             'Serial Numbers', 'Status'
         ]
-        
+
         widths = [
             25, 15, 15, 15, 20, 15, 15, 15,
             18, 14, 20, 14, 25, 35, 8, 14, 16, 12, 16, 18,
@@ -488,7 +517,6 @@ class CdtFittingReportWizard(models.TransientModel):
             row_fmt = cancel_format if entry_type == 'Order Cancellation' else text_format
             clinic = entry['clinic']
 
-            # Extract new fields
             store_name = clinic.name if clinic else ''
             store_code = getattr(clinic, 'code', getattr(clinic, 'store_code', '')) if clinic else ''
             city = getattr(clinic, 'city', '') if clinic else ''
@@ -520,15 +548,15 @@ class CdtFittingReportWizard(models.TransientModel):
             ]
 
             for c, v in enumerate(values):
-                if c == 7: # Opening Date
+                if c == 7:  # Opening Date
                     worksheet.write(row, c, v or '', date_format)
-                elif c == 9: # Appointment Date
+                elif c == 9:  # Appointment Date
                     worksheet.write(row, c, v or '', date_format)
-                elif c == 14: # Qty
+                elif c == 14:  # Qty
                     worksheet.write(row, c, v or 0, number_format)
-                elif c in (15, 16, 18, 19): # Monetary values
+                elif c in (15, 16, 18, 19):  # Monetary values
                     worksheet.write(row, c, v or 0, currency_format)
-                elif c == 17: # Discount %
+                elif c == 17:  # Discount %
                     worksheet.write(row, c, v or 0, percent_format)
                 else:
                     worksheet.write(row, c, v if v is not None else '', row_fmt)
@@ -541,9 +569,29 @@ class CdtFittingReportWizard(models.TransientModel):
             disc = sum(e['discount_amt'] or 0 for e in entries)
             sale = sum(e['sale'] or 0 for e in entries)
 
-            # Span first 13 columns (0 to 12) for the label
             worksheet.merge_range(row, 0, row, 12, label, fmt)
             worksheet.write(row, 13, 'TOTAL', fmt)
+            worksheet.write(row, 14, qty, fmt)
+            worksheet.write(row, 15, '', fmt)
+            worksheet.write(row, 16, gross, fmt)
+            worksheet.write(row, 17, '', fmt)
+            worksheet.write(row, 18, disc, fmt)
+            worksheet.write(row, 19, sale, fmt)
+            for c in range(20, len(headers)):
+                worksheet.write_blank(row, c, None, fmt)
+            row += 1
+
+        def write_clinic_summary_row(label, entries, fmt):
+            """Compact summary row shown before a clinic's detail rows."""
+            nonlocal row
+            qty = sum(e['quantity'] or 0 for e in entries)
+            gross = sum(e['gross_mrp'] or 0 for e in entries)
+            disc = sum(e['discount_amt'] or 0 for e in entries)
+            sale = sum(e['sale'] or 0 for e in entries)
+            count = len(entries)
+
+            worksheet.merge_range(row, 0, row, 12, label, fmt)
+            worksheet.write(row, 13, f'{count} Order(s)', fmt)
             worksheet.write(row, 14, qty, fmt)
             worksheet.write(row, 15, '', fmt)
             worksheet.write(row, 16, gross, fmt)
@@ -575,6 +623,22 @@ class CdtFittingReportWizard(models.TransientModel):
                     clinic = cdata['clinic']
                     entries = cdata['rows']
                     clinic_name = clinic.name if clinic else 'No Clinic'
+
+                    # Split entries by type for the three summary rows
+                    fitting_entries = [e for e in entries if e['entry_type'] == 'Fitting']
+                    pending_entries = [e for e in entries if e['entry_type'] == 'Device Sale']
+                    cancel_entries = [e for e in entries if e['entry_type'] == 'Order Cancellation']
+
+                    # Three summary rows BEFORE the clinic header
+                    write_clinic_summary_row(
+                        f'COMPLETED FITTING - {clinic_name}',
+                        fitting_entries, summary_fitting_fmt)
+                    write_clinic_summary_row(
+                        f'PENDING FITTING - {clinic_name}',
+                        pending_entries, summary_pending_fmt)
+                    write_clinic_summary_row(
+                        f'TOTAL ORDER CANCEL - {clinic_name}',
+                        cancel_entries, summary_cancel_fmt)
 
                     worksheet.merge_range(row, 0, row, len(headers) - 1,
                                           f'CLINIC : {clinic_name}', clinic_format)
