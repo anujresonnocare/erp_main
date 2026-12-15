@@ -923,10 +923,10 @@ class ResonnocareAppointment(models.Model):
         if not self.original_appointment_id:
             raise ValidationError("No original appointment linked to this cancellation.")
 
-        if self.scm_order_id.state != "done":
+        if self.original_appointment_id.scm_order_id.state != "done":
             raise ValidationError("The SCM order is not completed. Cannot process cancellation.")
 
-        if self.scm_order_id.move_id and self.scm_order_id.move_ids.move_dest_ids and self.scm_order_id.move_ids.move_dest_ids.picking_id and self.scm_order_id.move_ids.move_dest_ids.picking_id.state != "done":
+        if self.original_appointment_id.scm_order_id.move_id and self.original_appointment_id.scm_order_id.move_ids.move_dest_ids and self.original_appointment_id.scm_order_id.move_ids.move_dest_ids.picking_id and self.original_appointment_id.scm_order_id.move_ids.move_dest_ids.picking_id.state != "done":
             raise ValidationError("The SCM order is not completed. Cannot process cancellation.")
 
         original = self.original_appointment_id
