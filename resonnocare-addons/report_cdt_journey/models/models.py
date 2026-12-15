@@ -33,7 +33,7 @@ class CdtJourneyReportWizard(models.TransientModel):
     # CONSTANTS
     # =====================================================================
     APPT_TYPE_DIAGNOSTIC   = 'Diagnostics'
-    APPT_TYPE_TINNITUS   = 'Tinnitus'
+    APPT_TYPE_TINNITUS     = 'Tinnitus'
     APPT_TYPE_HEARING_TEST = 'Hearing Test & Trial'
     APPT_TYPE_SPEECH       = 'Speech'
     APPT_TYPE_VOICE        = 'Voice'
@@ -72,30 +72,17 @@ class CdtJourneyReportWizard(models.TransientModel):
         'HEARING AID USER':                    'USER',
     }
 
+    # Fixed top-level parent code order for report columns:
+    # DOCTOR -> MARKETING -> OUTREACH -> FOLLOW UP
+    PARENT_BLOCK_ORDER = (
+        ('DR',   'DOCTOR'),
+        ('MKT',  'MARKETING'),
+        ('OTR',  'OUTREACH'),
+        ('FUPM', 'FOLLOW UP'),
+    )
+
     # =====================================================================
     # METRIC PREFIXES
-    #   mrp    = MRP (HA)                    (list amount, no discount)
-    #   disc   = Discount (HA)
-    #   gr     = Gross Revenue (HA)          (after discount)
-    #   fit    = Fitting Revenue (HA)        (from Fitting appts, completed)
-    #   mrpsp  = MRP (Speech)
-    #   discsp = Discount (Speech)
-    #   sgr    = Gross Revenue (Speech)
-    #   mrpsl  = MRP (Sleep)
-    #   discsl = Discount (Sleep)
-    #   slgr   = Gross Revenue (Sleep)
-    #   mrpgh  = MRP (Diagnostics HA)
-    #   discgh = Discount (Diagnostics HA)
-    #   dgha   = Gross Revenue (Diagnostics HA)
-    #   mrpgp  = MRP (Diagnostics Speech)
-    #   discgp = Discount (Diagnostics Speech)
-    #   dgsp   = Gross Revenue (Diagnostics Speech)
-    #   mrpgl  = MRP (Diagnostics Sleep)
-    #   discgl = Discount (Diagnostics Sleep)
-    #   dgsl   = Gross Revenue (Diagnostics Sleep)
-    #   nr_dev = Net Revenue (Device/Therapy) = HA + Speech + Sleep + Fitting gross
-    #   nr_diag= Net Revenue (Diagnostics)    = Diag HA + Diag SP + Diag SL
-    #   nr_all = Net Revenue All Services     = nr_dev + nr_diag
     # =====================================================================
     INT_PREFIXES = (
         'da', 'htb', 'hta', 'hl', 'cp', 'bin', 'ha',
@@ -111,8 +98,6 @@ class CdtJourneyReportWizard(models.TransientModel):
         'mrpgl', 'discgl', 'dgsl',
         'nr_dev', 'nr_diag', 'nr_all',
     )
-    # Ratio fields — must NEVER be summed during aggregation; they are
-    # always recomputed from their numerator/denominator.
     RATIO_PREFIXES = ('asp', 'na_pct', 'hl_pct', 'conv_pct', 'bin_pct')
 
     # =====================================================================
@@ -155,20 +140,42 @@ class CdtJourneyReportWizard(models.TransientModel):
     # =====================================================================
     def _get_source_hierarchy(self):
         CustomSource = self.env['custom.source'].sudo()
-        parents = CustomSource.search(
-            [('parent_id', '=', False), ('active', '=', True)], order='code'
+
+        order_map = {
+            code.upper(): idx
+            for idx, (code, _label) in enumerate(self.PARENT_BLOCK_ORDER)
+        }
+        label_map = {
+            code.upper(): label
+            for code, label in self.PARENT_BLOCK_ORDER
+        }
+
+        parents = CustomSource.search([
+            ('parent_id', '=', False),
+            ('active', '=', True),
+        ])
+
+        # Sort parents in the requested block order: DR, MKT, OTR, FUPM.
+        parents = sorted(
+            parents,
+            key=lambda p: order_map.get((p.code or '').upper(), 999),
         )
 
         hierarchy = []
         for parent in parents:
             children = CustomSource.search([
                 ('parent_id', '=', parent.id),
-                ('active', '=', True)
+                ('active', '=', True),
             ], order='code')
 
             children_data = []
             for child in children:
-                key = child.code.lower().replace(' ', '_').replace('.', '').replace('-', '_')
+                key = (
+                    child.code.lower()
+                    .replace(' ', '_')
+                    .replace('.', '')
+                    .replace('-', '_')
+                )
                 children_data.append({
                     'id': child.id,
                     'code': child.code,
@@ -179,10 +186,15 @@ class CdtJourneyReportWizard(models.TransientModel):
                     'is_outreach': child.is_outreach,
                 })
 
+            if not children_data:
+                continue
+
+            pcode = (parent.code or '').upper()
             hierarchy.append({
                 'parent_id': parent.id,
                 'parent_code': parent.code,
                 'parent_name': parent.name,
+                'block_label': label_map.get(pcode, parent.name.upper()),
                 'children': children_data,
             })
 
@@ -205,18 +217,6 @@ class CdtJourneyReportWizard(models.TransientModel):
     # =====================================================================
     # HELPERS
     # =====================================================================
-    def _is_followup(self, appointment):
-        if not appointment.patient_id or not appointment.appointment_date:
-            return False
-        previous = self.env['resonnocare.appointment'].search([
-            ('patient_id', '=', appointment.patient_id.id),
-            ('appointment_date', '<', appointment.appointment_date),
-            ('appointment_date', '>=', appointment.appointment_date - timedelta(days=90)),
-            ('id', '!=', appointment.id),
-            ('status', 'not in', ['cancelled', 'no_show']),
-        ], limit=1)
-        return bool(previous)
-
     def _is_ha_product(self, product):
         """HA item_type == 'ha'."""
         if not product:
@@ -241,9 +241,11 @@ class CdtJourneyReportWizard(models.TransientModel):
 
         for o in outcomes:
             raw_code = (getattr(o, 'code', '') or '').strip().upper()
-            raw_name = (getattr(o, 'outcome', None)
-                        or getattr(o, 'name', None)
-                        or '').strip().upper()
+            raw_name = (
+                getattr(o, 'outcome', None)
+                or getattr(o, 'name', None)
+                or ''
+            ).strip().upper()
 
             if raw_code:
                 mapped_code = self.OUTCOME_NAME_MAP.get(raw_code, raw_code)
@@ -263,7 +265,6 @@ class CdtJourneyReportWizard(models.TransientModel):
             self.APPT_TYPE_DIAGNOSTIC,
             self.APPT_TYPE_TINNITUS,
         )
-        # return self._appt_type_name(appointment) == self.APPT_TYPE_DIAGNOSTIC
 
     def _is_hearing_test_type(self, appointment):
         return self._appt_type_name(appointment) == self.APPT_TYPE_HEARING_TEST
@@ -408,16 +409,7 @@ class CdtJourneyReportWizard(models.TransientModel):
 
         for appt in appointments:
             source_key = self._get_source_key_for_appointment(appt, source_map)
-            is_fup = self._is_followup(appt)
-            fup_suffix = '_fup' if is_fup else ''
-
-            dyn_key = None
-            if source_key:
-                fup_key = f'{source_key}{fup_suffix}'
-                if fup_key in all_keys:
-                    dyn_key = fup_key
-                elif source_key in all_keys:
-                    dyn_key = source_key
+            dyn_key = source_key if source_key in all_keys else None
 
             def bump(prefix, val):
                 if dyn_key:
@@ -470,10 +462,15 @@ class CdtJourneyReportWizard(models.TransientModel):
                     mrp = disc = gross = 0.0
                     for l in ha_lines:
                         a, b, c = self._line_amounts(l)
-                        mrp += a; disc += b; gross += c
-                    m['mrp_ha'] += mrp;         bump('mrp', mrp)
-                    m['disc_rev_ha'] += disc;   bump('disc', disc)
-                    m['gross_rev_ha'] += gross; bump('gr', gross)
+                        mrp += a
+                        disc += b
+                        gross += c
+                    m['mrp_ha'] += mrp
+                    bump('mrp', mrp)
+                    m['disc_rev_ha'] += disc
+                    bump('disc', disc)
+                    m['gross_rev_ha'] += gross
+                    bump('gr', gross)
 
             # -----------------------------------------------------
             # BLOCK B: SPEECH
@@ -499,10 +496,15 @@ class CdtJourneyReportWizard(models.TransientModel):
                         mrp = disc = gross = 0.0
                         for l in sp_lines:
                             a, b, c = self._line_amounts(l)
-                            mrp += a; disc += b; gross += c
-                        m['mrp_speech'] += mrp;         bump('mrpsp', mrp)
-                        m['disc_rev_speech'] += disc;   bump('discsp', disc)
-                        m['gross_rev_speech'] += gross; bump('sgr', gross)
+                            mrp += a
+                            disc += b
+                            gross += c
+                        m['mrp_speech'] += mrp
+                        bump('mrpsp', mrp)
+                        m['disc_rev_speech'] += disc
+                        bump('discsp', disc)
+                        m['gross_rev_speech'] += gross
+                        bump('sgr', gross)
 
             # -----------------------------------------------------
             # BLOCK C: SLEEP
@@ -528,16 +530,18 @@ class CdtJourneyReportWizard(models.TransientModel):
                         mrp = disc = gross = 0.0
                         for l in sl_lines:
                             a, b, c = self._line_amounts(l)
-                            mrp += a; disc += b; gross += c
-                        m['mrp_sleep'] += mrp;         bump('mrpsl', mrp)
-                        m['disc_rev_sleep'] += disc;   bump('discsl', disc)
-                        m['gross_rev_sleep'] += gross; bump('slgr', gross)
+                            mrp += a
+                            disc += b
+                            gross += c
+                        m['mrp_sleep'] += mrp
+                        bump('mrpsl', mrp)
+                        m['disc_rev_sleep'] += disc
+                        bump('discsl', disc)
+                        m['gross_rev_sleep'] += gross
+                        bump('slgr', gross)
 
             # -----------------------------------------------------
             # BLOCK D: DIAGNOSTICS REVENUE
-            #   Bucket chosen purely by APPOINTMENT TYPE.
-            #   Whole sale order total goes into that bucket.
-            #   Dedupe: each SO line counted at most once per clinic.
             # -----------------------------------------------------
             if is_completed and sale_order:
                 diag_bucket = None
@@ -564,23 +568,29 @@ class CdtJourneyReportWizard(models.TransientModel):
                         so_gross += c
 
                     if diag_bucket == 'ha':
-                        m['mrp_diag_ha']       += so_mrp;   bump('mrpgh', so_mrp)
-                        m['disc_rev_diag_ha']  += so_disc;  bump('discgh', so_disc)
-                        m['gross_rev_diag_ha'] += so_gross; bump('dgha', so_gross)
+                        m['mrp_diag_ha']       += so_mrp
+                        bump('mrpgh', so_mrp)
+                        m['disc_rev_diag_ha']  += so_disc
+                        bump('discgh', so_disc)
+                        m['gross_rev_diag_ha'] += so_gross
+                        bump('dgha', so_gross)
                     elif diag_bucket == 'speech':
-                        m['mrp_diag_speech']       += so_mrp;   bump('mrpgp', so_mrp)
-                        m['disc_rev_diag_speech']  += so_disc;  bump('discgp', so_disc)
-                        m['gross_rev_diag_speech'] += so_gross; bump('dgsp', so_gross)
+                        m['mrp_diag_speech']       += so_mrp
+                        bump('mrpgp', so_mrp)
+                        m['disc_rev_diag_speech']  += so_disc
+                        bump('discgp', so_disc)
+                        m['gross_rev_diag_speech'] += so_gross
+                        bump('dgsp', so_gross)
                     elif diag_bucket == 'sleep':
-                        m['mrp_diag_sleep']        += so_mrp;   bump('mrpgl', so_mrp)
-                        m['disc_rev_diag_sleep']   += so_disc;  bump('discgl', so_disc)
-                        m['gross_rev_diag_sleep']  += so_gross; bump('dgsl', so_gross)
+                        m['mrp_diag_sleep']        += so_mrp
+                        bump('mrpgl', so_mrp)
+                        m['disc_rev_diag_sleep']   += so_disc
+                        bump('discgl', so_disc)
+                        m['gross_rev_diag_sleep']  += so_gross
+                        bump('dgsl', so_gross)
 
             # -----------------------------------------------------
             # BLOCK E: FITTING REVENUE (HA)
-            #   Appointment Type = 'Fitting' AND status = completed
-            #   Amount from the appointment's sale_order_id (total).
-            #   Dedupe: each SO line counted at most once per clinic.
             # -----------------------------------------------------
             if self._is_fitting_type(appt) and is_completed and sale_order:
                 fit_rev = 0.0
@@ -595,7 +605,6 @@ class CdtJourneyReportWizard(models.TransientModel):
 
         # -----------------------------------------------------------------
         # NET REVENUE ROLLUPS
-        #   Net Revenue (Device/Therapy) INCLUDES Fitting Revenue
         # -----------------------------------------------------------------
         m['net_rev_device'] = (
             m['gross_rev_ha']
@@ -603,26 +612,21 @@ class CdtJourneyReportWizard(models.TransientModel):
             + m['gross_rev_sleep']
             + m['fitt_rev_ha']
         )
-        m['net_rev_diag']   = (
+        m['net_rev_diag'] = (
             m['gross_rev_diag_ha']
             + m['gross_rev_diag_speech']
             + m['gross_rev_diag_sleep']
         )
-        m['net_rev_all']    = m['net_rev_device'] + m['net_rev_diag']
+        m['net_rev_all'] = m['net_rev_device'] + m['net_rev_diag']
 
         # -----------------------------------------------------------------
         # DERIVED METRICS (ratios) — OVERALL
         # -----------------------------------------------------------------
-        m['asp']      = (m['gross_rev_ha'] / m['ha_units']) \
-                        if m['ha_units'] else 0.0
-        m['na_pct']   = (m['ht_attended'] / m['ht_booked']) * 100 \
-                        if m['ht_booked'] else 0.0
-        m['hl_pct']   = (m['hearing_loss'] / m['ht_attended']) * 100 \
-                        if m['ht_attended'] else 0.0
-        m['conv_pct'] = (m['conversions_ha'] / m['hearing_loss']) * 100 \
-                        if m['hearing_loss'] else 0.0
-        m['bin_pct']  = (m['binaural'] / m['conversions_ha']) * 100 \
-                        if m['conversions_ha'] else 0.0
+        m['asp'] = (m['gross_rev_ha'] / m['ha_units']) if m['ha_units'] else 0.0
+        m['na_pct'] = (m['ht_attended'] / m['ht_booked']) * 100 if m['ht_booked'] else 0.0
+        m['hl_pct'] = (m['hearing_loss'] / m['ht_attended']) * 100 if m['ht_attended'] else 0.0
+        m['conv_pct'] = (m['conversions_ha'] / m['hearing_loss']) * 100 if m['hearing_loss'] else 0.0
+        m['bin_pct'] = (m['binaural'] / m['conversions_ha']) * 100 if m['conversions_ha'] else 0.0
 
         # -----------------------------------------------------------------
         # DERIVED METRICS (ratios + net revenue) — PER SOURCE
@@ -634,13 +638,9 @@ class CdtJourneyReportWizard(models.TransientModel):
             hl     = m.get(f'hl_{key}', 0)
             conv   = m.get(f'cp_{key}', 0)
             bin_   = m.get(f'bin_{key}', 0)
-            mrp    = m.get(f'mrp_{key}', 0.0)
-
             gross  = m.get(f'gr_{key}', 0.0)
 
             m[f'asp_{key}']      = (gross / units) if units else 0.0
-
-            # m[f'asp_{key}']      = (mrp / units) if units else 0.0
             m[f'na_pct_{key}']   = (att / booked) * 100 if booked else 0.0
             m[f'hl_pct_{key}']   = (hl / att) * 100 if att else 0.0
             m[f'conv_pct_{key}'] = (conv / hl) * 100 if hl else 0.0
@@ -905,15 +905,17 @@ class CdtJourneyReportWizard(models.TransientModel):
             start_col = col
             parent_span_start = col
 
-            # Row 1: parent group headers
+            # Row 1: parent block headers in fixed order
             for parent in hierarchy:
                 valid_children = [c for c in parent['children'] if c['key'] in all_keys]
                 if not valid_children:
                     continue
                 span = len(valid_children)
-                ws.merge_range(HEADER_ROW_PARENT, parent_span_start,
-                               HEADER_ROW_PARENT, parent_span_start + span - 1,
-                               parent['parent_name'].upper(), parent_header_format)
+                ws.merge_range(
+                    HEADER_ROW_PARENT, parent_span_start,
+                    HEADER_ROW_PARENT, parent_span_start + span - 1,
+                    parent['block_label'], parent_header_format
+                )
                 parent_span_start += span
 
             # OVERALL column
@@ -1173,9 +1175,6 @@ class CdtJourneyReportWizard(models.TransientModel):
                 hl     = m.get(f'hl_{key}', 0)
                 conv   = m.get(f'cp_{key}', 0)
                 bin_   = m.get(f'bin_{key}', 0)
-                mrp    = m.get(f'mrp_{key}', 0.0)
-
-                # m[f'asp_{key}']      = (mrp / units) if units else 0.0
                 gross  = m.get(f'gr_{key}', 0.0)
                 m[f'asp_{key}']      = (gross / units) if units else 0.0
                 m[f'na_pct_{key}']   = (att / booked) * 100 if booked else 0.0
