@@ -151,7 +151,25 @@
                 type="object" 
                 class="btn-primary"
                 invisible="appointment_type_id.name != 'Order Cancel' or return_created"
-                confirm="This will create a transfer from the Clinic to Goods In Transit. Once the clinic validates it, it will automatically route to HO. Continue?"/>    
+                confirm="This will create a transfer from the Clinic to Goods In Transit. Once the clinic validates it, it will automatically route to HO. Continue?"/>   
+
+
+                <button name="action_create_cancel_appointment" 
+                        string="Cancel Order"
+                        type="object" 
+                        class="oe_stat_button"
+                        icon="fa-times-circle"
+                        invisible="exchange_order_id or not sale_order_id or status not in ['completed', 'in_consultation'] or has_cancellation_appointment"
+                        help="Create a cancellation appointment for this order"/>
+                
+                <!-- Process Cancellation button (shows on cancellation appointment) -->
+                <button name="action_process_cancellation" 
+                        string="Process Cancellation"
+                        type="object" 
+                        class="oe_stat_button"
+                        icon="fa-check-circle"
+                        invisible="not cancellation_amount or cancellation_processed"
+                        help="Process the cancellation, create return and credit note"/> 
             </xpath>
 
 
