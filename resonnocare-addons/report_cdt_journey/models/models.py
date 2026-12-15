@@ -946,7 +946,7 @@ class CdtJourneyReportWizard(models.TransientModel):
 
             ('MRP (AUDIOLOGY DIAGNOSTICS)',              'mrpgh',    'currency'),
             ('DISCOUNT (AUDIOLOGY DIAGNOSTICS)',         'discgh',   'currency'),
-            ('GROSS REVENUE (DIAGNOSTICS)',              'dgha',     'currency'),
+            ('GROSS REVENUE (AUDIOLOGY DIAGNOSTICS)',              'dgha',     'currency'),
 
             # Speech
             ('TOTAL # SPEECH APPT BOOKED',               'sphb',     'number'),
