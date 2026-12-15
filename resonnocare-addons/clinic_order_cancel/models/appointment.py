@@ -922,7 +922,13 @@ class ResonnocareAppointment(models.Model):
         
         if not self.original_appointment_id:
             raise ValidationError("No original appointment linked to this cancellation.")
-        
+
+        if self.scm_order_id.state != "done":
+            raise ValidationError("The SCM order is not completed. Cannot process cancellation.")
+
+        if self.scm_order_id.move_id and self.scm_order_id.move_ids.move_dest_ids and self.scm_order_id.move_ids.move_dest_ids.picking_id and self.scm_order_id.move_ids.move_dest_ids.picking_id.state != "done":
+            raise ValidationError("The SCM order is not completed. Cannot process cancellation.")
+
         original = self.original_appointment_id
         original._fetch_and_link_invoices()
         
@@ -937,6 +943,7 @@ class ResonnocareAppointment(models.Model):
             
         # Check if any delivery is already DONE
         done_deliveries = deliveries.filtered(lambda p: p.state == 'done')
+
         
         if done_deliveries:
             # If at least one delivery is done, we need to return it
