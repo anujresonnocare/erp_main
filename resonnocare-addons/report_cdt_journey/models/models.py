@@ -83,7 +83,6 @@ class CdtJourneyReportWizard(models.TransientModel):
     INT_PREFIXES = (
         'da', 'htb', 'hta', 'hl', 'cp', 'bin', 'ha',
         'sphb', 'spha', 'ther', 'slpb', 'slpa', 'pap',
-        'can_ha', 'can_pap',
     )
     FLOAT_PREFIXES = (
         'asp', 'na_pct', 'hl_pct', 'conv_pct', 'bin_pct',
@@ -96,6 +95,9 @@ class CdtJourneyReportWizard(models.TransientModel):
         'nr_dev', 'nr_diag', 'nr_all',
     )
     RATIO_PREFIXES = ('asp', 'na_pct', 'hl_pct', 'conv_pct', 'bin_pct')
+
+    # Standalone single-column metrics (no source breakdown)
+    SINGLE_COLUMN_PREFIXES = ('can_ha', 'can_pap')
 
     # =====================================================================
     # ONCHANGE / ACTIONS
@@ -380,7 +382,7 @@ class CdtJourneyReportWizard(models.TransientModel):
         m['net_rev_diag']            = 0.0
         m['net_rev_all']             = 0.0
 
-        # NEW: cancellations
+        # Cancellations (standalone)
         m['cancellation_ha']         = 0
         m['cancellation_pap']        = 0
 
@@ -400,8 +402,7 @@ class CdtJourneyReportWizard(models.TransientModel):
 
         seen_diag_so_lines = set()
         seen_fit_so_lines  = set()
-        seen_cancel_ha     = set()
-        seen_cancel_pap    = set()
+        seen_return_orders = set()
 
         for appt in appointments:
             source_key = self._get_source_key_for_appointment(appt, source_map)
@@ -601,44 +602,30 @@ class CdtJourneyReportWizard(models.TransientModel):
 
             # -----------------------------------------------------
             # BLOCK F: CANCELLATIONS (HA & PAP)
-            #   Source of truth:
-            #     - appointment cancelled (status == 'cancelled')
-            #     - OR linked sale order cancelled (state == 'cancel')
-            #     - OR linked return order exists on appointment/sale order
+            #   Source of truth: return_order_id attached on the
+            #   appointment (or on the cancelled sale order).
+            #   Only count once per return order per clinic.
             # -----------------------------------------------------
-            appt_cancelled = (appt.status == 'cancelled')
-            so_cancelled = bool(sale_order and sale_order.state == 'cancel')
-
-            # Return order can live on the appointment OR on the sale order.
-            # Adjust if your field is on sale.order only.
             return_order = (
                 getattr(appt, 'return_order_id', False)
                 or (getattr(sale_order, 'return_order_id', False) if sale_order else False)
             )
-            has_return = bool(return_order)
+            if return_order:
+                ro_id = return_order.id if hasattr(return_order, 'id') else return_order
+                if ro_id not in seen_return_orders:
+                    seen_return_orders.add(ro_id)
+                    appt_type = self._appt_type_name(appt)
 
-            is_cancel_event = appt_cancelled or so_cancelled or has_return
-
-            if is_cancel_event:
-                appt_type = self._appt_type_name(appt)
-
-                # Cancellation HA — HA / diagnostics / hearing test / fitting / tinnitus
-                if appt_type in self.DIAG_HA_APPT_TYPES or \
-                   self._is_fitting_type(appt) or \
-                   self._is_device_sale_type(appt):
-                    dedupe_key = ('ha', appt.id)
-                    if dedupe_key not in seen_cancel_ha:
-                        seen_cancel_ha.add(dedupe_key)
+                    # Cancellation HA: HA / Diagnostics / Hearing Test /
+                    # Tinnitus / Fitting / Device Sale
+                    if appt_type in self.DIAG_HA_APPT_TYPES or \
+                       self._is_fitting_type(appt) or \
+                       self._is_device_sale_type(appt):
                         m['cancellation_ha'] += 1
-                        bump('can_ha', 1)
 
-                # Cancellation PAP — Sleep only
-                if self._is_sleep_type(appt):
-                    dedupe_key = ('pap', appt.id)
-                    if dedupe_key not in seen_cancel_pap:
-                        seen_cancel_pap.add(dedupe_key)
+                    # Cancellation PAP: Sleep only
+                    if self._is_sleep_type(appt):
                         m['cancellation_pap'] += 1
-                        bump('can_pap', 1)
 
         # -----------------------------------------------------------------
         # NET REVENUE ROLLUPS
@@ -929,7 +916,7 @@ class CdtJourneyReportWizard(models.TransientModel):
             ('TOTAL NET REVENUE (DIAGNOSTICS)',          'nr_diag',  'currency'),
             ('TOTAL NET REVENUE ALL SERVICES',           'nr_all',   'currency'),
 
-            # NEW: Cancellations
+            # Standalone Cancellation columns
             ('Cancellation HA',                          'can_ha',   'number'),
             ('Cancellation PAP',                         'can_pap',  'number'),
         ]
@@ -939,6 +926,28 @@ class CdtJourneyReportWizard(models.TransientModel):
 
         for metric_name, prefix, fmt_type in METRIC_GROUPS:
             start_col = col
+            is_single = prefix in self.SINGLE_COLUMN_PREFIXES
+
+            if is_single:
+                # Row 0: metric name
+                ws.write(HEADER_ROW_METRIC, start_col, metric_name, base_header_format)
+                # Row 1: OVERALL
+                ws.merge_range(HEADER_ROW_PARENT, start_col,
+                               HEADER_ROW_CHILD,  start_col,
+                               'OVERALL', overall_header_format)
+                ws.set_column(start_col, start_col, 14)
+
+                metric_start_cols[prefix] = {
+                    'start': start_col,
+                    'overall': start_col,
+                    'children': {},
+                    'fmt_type': fmt_type,
+                    'single': True,
+                }
+                col = start_col + 1
+                continue
+
+            # --- Multi-column metric (sources + OVERALL) ---
             parent_span_start = col
 
             # Row 1: parent block headers in fixed order
@@ -954,7 +963,6 @@ class CdtJourneyReportWizard(models.TransientModel):
                 )
                 parent_span_start += span
 
-            # OVERALL column
             overall_col = parent_span_start
             ws.merge_range(HEADER_ROW_PARENT, overall_col,
                            HEADER_ROW_CHILD,  overall_col,
@@ -973,7 +981,7 @@ class CdtJourneyReportWizard(models.TransientModel):
                     child_col_map[child['key']] = child_col
                     child_col += 1
 
-            # Row 0: metric name merged across the whole block
+            # Row 0: metric name
             ws.merge_range(HEADER_ROW_METRIC, start_col,
                            HEADER_ROW_METRIC, overall_col,
                            metric_name, base_header_format)
@@ -983,6 +991,7 @@ class CdtJourneyReportWizard(models.TransientModel):
                 'overall': overall_col,
                 'children': child_col_map,
                 'fmt_type': fmt_type,
+                'single': False,
             }
             col = overall_col + 1
 
@@ -1050,7 +1059,6 @@ class CdtJourneyReportWizard(models.TransientModel):
             'nr_diag': 'net_rev_diag',
             'nr_all':  'net_rev_all',
 
-            # NEW
             'can_ha':  'cancellation_ha',
             'can_pap': 'cancellation_pap',
         }
@@ -1106,11 +1114,15 @@ class CdtJourneyReportWizard(models.TransientModel):
 
                 for prefix, info in metric_start_cols.items():
                     fmt_type = info['fmt_type']
-                    for key, c in info['children'].items():
-                        val = raw.get(f'{prefix}_{key}', 0)
-                        self._write_cell(ws, row, c, val, fmt_type, formats)
-                    overall_val = raw.get(overall_map.get(prefix, ''), 0)
-                    self._write_cell(ws, row, info['overall'], overall_val, fmt_type, formats)
+                    if info.get('single'):
+                        val = raw.get(overall_map.get(prefix, ''), 0)
+                        self._write_cell(ws, row, info['overall'], val, fmt_type, formats)
+                    else:
+                        for key, c in info['children'].items():
+                            val = raw.get(f'{prefix}_{key}', 0)
+                            self._write_cell(ws, row, c, val, fmt_type, formats)
+                        overall_val = raw.get(overall_map.get(prefix, ''), 0)
+                        self._write_cell(ws, row, info['overall'], overall_val, fmt_type, formats)
 
                 ws.write(row, opening_date_col, clinic.go_live_date, date_format)
                 ws.write(row, closed_date_col, '', date_format)
@@ -1263,6 +1275,16 @@ class CdtJourneyReportWizard(models.TransientModel):
 
         for prefix, info in metric_start_cols.items():
             fmt_type = info['fmt_type']
+            if info.get('single'):
+                overall_val = m.get(overall_map.get(prefix, ''), 0)
+                if fmt_type == 'number':
+                    ws.write(row, info['overall'], overall_val or 0, num_f)
+                elif fmt_type == 'currency':
+                    ws.write(row, info['overall'], overall_val or 0, cur_f)
+                elif fmt_type == 'percent':
+                    ws.write(row, info['overall'], overall_val or 0, pct_f)
+                continue
+
             for key, c in info['children'].items():
                 val = m.get(f'{prefix}_{key}', 0)
                 if fmt_type == 'number':
