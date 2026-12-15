@@ -932,6 +932,10 @@ class ResonnocareAppointment(models.Model):
 
         original = self.original_appointment_id
         original._fetch_and_link_invoices()
+
+
+        return_so = original._create_return_sale_order()
+        self.return_order_id = return_so.id
         
         # Find all outgoing deliveries for the original sale order
         deliveries = original.sale_order_id.picking_ids.filtered(
