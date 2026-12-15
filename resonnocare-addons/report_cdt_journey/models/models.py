@@ -952,9 +952,9 @@ class CdtJourneyReportWizard(models.TransientModel):
             ('TOTAL # SPEECH APPT BOOKED',               'sphb',     'number'),
             ('TOTAL # SPEECH APPT ATTENDED',             'spha',     'number'),
             ('TOTAL # THERAPY ENROLLS',                  'ther',     'number'),
-            ('MRP (SPEECH)',                             'mrpsp',    'currency'),
-            ('DISCOUNT (SPEECH)',                        'discsp',   'currency'),
-            ('GROSS REVENUE (SPEECH)',                   'sgr',      'currency'),
+            # ('MRP (SPEECH)',                             'mrpsp',    'currency'),
+            # ('DISCOUNT (SPEECH)',                        'discsp',   'currency'),
+            # ('GROSS REVENUE (SPEECH)',                   'sgr',      'currency'),
 
             ('MRP (SPEECH - Assessment +Therapy)',       'mrpgp',    'currency'),
             ('DISCOUNT (SPEECH - Assessment +Therapy)',  'discgp',   'currency'),
@@ -964,13 +964,15 @@ class CdtJourneyReportWizard(models.TransientModel):
             ('TOTAL # SLEEP APPT BOOKED',                'slpb',     'number'),
             ('TOTAL # SLEEP APPT ATTENDED',              'slpa',     'number'),
             ('TOTAL # CONVERSION (Rx) PAP',              'pap',      'number'),
-            ('MRP (SLEEP)',                              'mrpsl',    'currency'),
-            ('DISCOUNT (SLEEP)',                         'discsl',   'currency'),
-            ('GROSS REVENUE (SLEEP)',                    'slgr',     'currency'),
 
-            ('MRP (DIAGNOSTICS) (SLEEP)',                'mrpgl',    'currency'),
-            ('DISCOUNT (DIAGNOSTICS) (SLEEP)',           'discgl',   'currency'),
-            ('GROSS REVENUE (DIAGNOSTICS) (SLEEP)',      'dgsl',     'currency'),
+
+            # ('MRP (SLEEP)',                              'mrpsl',    'currency'),
+            # ('DISCOUNT (SLEEP)',                         'discsl',   'currency'),
+            # ('GROSS REVENUE (SLEEP)',                    'slgr',     'currency'),
+
+            ('MRP (SLEEP TEST + PAP RENTAL+PAP SALE)',                'mrpgl',    'currency'),
+            ('DISCOUNT (SLEEP SLEEP TEST + PAP RENTAL+PAP SALE)',           'discgl',   'currency'),
+            ('GROSS REVENUE (SLEEP SLEEP TEST + PAP RENTAL+PAP SALE)',      'dgsl',     'currency'),
 
             # Net Revenue Rollups
             ('TOTAL NET REVENUE (DEVICE/THERAPY)',       'nr_dev',   'currency'),
