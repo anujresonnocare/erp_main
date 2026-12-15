@@ -865,6 +865,11 @@ class CdtJourneyReportWizard(models.TransientModel):
             ('GROSS REVENUE (HA)',                       'gr',       'currency'),
             ('FITTING REVENUE (HA)',                     'fit',      'currency'),
 
+
+            ('MRP (DIAGNOSTICS)',                   'mrpgh',    'currency'),
+            ('DISCOUNT (DIAGNOSTICS)',              'discgh',   'currency'),
+            ('GROSS REVENUE (DIAGNOSTICS) ',         'dgha',     'currency'),
+
             # Speech
             ('TOTAL # SPEECH APPT BOOKED',               'sphb',     'number'),
             ('TOTAL # SPEECH APPT ATTENDED',             'spha',     'number'),
@@ -872,6 +877,11 @@ class CdtJourneyReportWizard(models.TransientModel):
             ('MRP (SPEECH)',                             'mrpsp',    'currency'),
             ('DISCOUNT (SPEECH)',                        'discsp',   'currency'),
             ('GROSS REVENUE (SPEECH)',                   'sgr',      'currency'),
+
+
+            ('MRP (DIAGNOSTICS) (SPEECH)',               'mrpgp',    'currency'),
+            ('DISCOUNT (DIAGNOSTICS) (SPEECH)',          'discgp',   'currency'),
+            ('GROSS REVENUE (DIAGNOSTICS) (SPEECH)',     'dgsp',     'currency'),
 
             # Sleep
             ('TOTAL # SLEEP APPT BOOKED',                'slpb',     'number'),
@@ -882,12 +892,8 @@ class CdtJourneyReportWizard(models.TransientModel):
             ('GROSS REVENUE (SLEEP)',                    'slgr',     'currency'),
 
             # Diagnostics Revenue
-            ('MRP (DIAGNOSTICS) (HA)',                   'mrpgh',    'currency'),
-            ('DISCOUNT (DIAGNOSTICS) (HA)',              'discgh',   'currency'),
-            ('GROSS REVENUE (DIAGNOSTICS) (HA)',         'dgha',     'currency'),
-            ('MRP (DIAGNOSTICS) (SPEECH)',               'mrpgp',    'currency'),
-            ('DISCOUNT (DIAGNOSTICS) (SPEECH)',          'discgp',   'currency'),
-            ('GROSS REVENUE (DIAGNOSTICS) (SPEECH)',     'dgsp',     'currency'),
+
+
             ('MRP (DIAGNOSTICS) (SLEEP)',                'mrpgl',    'currency'),
             ('DISCOUNT (DIAGNOSTICS) (SLEEP)',           'discgl',   'currency'),
             ('GROSS REVENUE (DIAGNOSTICS) (SLEEP)',      'dgsl',     'currency'),
