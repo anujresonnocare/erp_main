@@ -155,6 +155,7 @@ class ResonnocareAppointment(models.Model):
         # Recordset to hold all the newly created return pickings
         created_returns = self.env['stock.picking']
 
+        _logger.info(f"Found qqqqqqqqqqqqqqqqq{len(pickings_git)} done Internal Transfers for patient {self.patient_id.name} ({self.patient_id.id})")
         if pickings_git:
             for picking in pickings_git:
                 # 2. Create the Return Wizard for the specific picking
