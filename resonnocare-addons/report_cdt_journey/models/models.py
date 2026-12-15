@@ -46,8 +46,6 @@ class CdtJourneyReportWizard(models.TransientModel):
     EXCLUDED_OUTCOMES     = ('ANSP', 'FTA')
     SPEECH_TYPES          = ('Speech', 'Voice', 'Swallowing')
 
-    # Appointment types whose sale order total goes into Diagnostics (HA).
-    # Accessories Purchase is intentionally EXCLUDED.
     DIAG_HA_APPT_TYPES = (
         'Hearing Test & Trial',
         'Diagnostics',
@@ -72,8 +70,6 @@ class CdtJourneyReportWizard(models.TransientModel):
         'HEARING AID USER':                    'USER',
     }
 
-    # Fixed top-level parent code order for report columns:
-    # DOCTOR -> MARKETING -> OUTREACH -> FOLLOW UP
     PARENT_BLOCK_ORDER = (
         ('DR',   'DOCTOR'),
         ('MKT',  'MARKETING'),
@@ -87,6 +83,7 @@ class CdtJourneyReportWizard(models.TransientModel):
     INT_PREFIXES = (
         'da', 'htb', 'hta', 'hl', 'cp', 'bin', 'ha',
         'sphb', 'spha', 'ther', 'slpb', 'slpa', 'pap',
+        'can_ha', 'can_pap',
     )
     FLOAT_PREFIXES = (
         'asp', 'na_pct', 'hl_pct', 'conv_pct', 'bin_pct',
@@ -155,7 +152,6 @@ class CdtJourneyReportWizard(models.TransientModel):
             ('active', '=', True),
         ])
 
-        # Sort parents in the requested block order: DR, MKT, OTR, FUPM.
         parents = sorted(
             parents,
             key=lambda p: order_map.get((p.code or '').upper(), 999),
@@ -218,7 +214,6 @@ class CdtJourneyReportWizard(models.TransientModel):
     # HELPERS
     # =====================================================================
     def _is_ha_product(self, product):
-        """HA item_type == 'ha'."""
         if not product:
             return False
         item_type = False
@@ -282,7 +277,6 @@ class CdtJourneyReportWizard(models.TransientModel):
         return self._appt_type_name(appointment) == self.APPT_TYPE_FITTING
 
     def _is_attended(self, appointment):
-        """status = completed AND no outcome is ANSP / FTA."""
         if appointment.status != 'completed':
             return False
         codes = self._outcome_codes(appointment)
@@ -297,7 +291,6 @@ class CdtJourneyReportWizard(models.TransientModel):
         return bool(codes & hl_set)
 
     def _is_scm_order_completed(self, sale_order):
-        """SCM order created + completed."""
         if not sale_order:
             return False
         is_scm = getattr(sale_order, 'is_scm_order', True)
@@ -305,7 +298,6 @@ class CdtJourneyReportWizard(models.TransientModel):
         return is_scm and is_done
 
     def _line_amounts(self, line):
-        """Return (mrp, discount, gross) for a single sale.order.line."""
         mrp = line.price_unit * line.product_uom_qty
         gross = getattr(line, 'price_subtotal_after_discount', None) or line.price_subtotal
         discount = mrp - gross
@@ -388,6 +380,10 @@ class CdtJourneyReportWizard(models.TransientModel):
         m['net_rev_diag']            = 0.0
         m['net_rev_all']             = 0.0
 
+        # NEW: cancellations
+        m['cancellation_ha']         = 0
+        m['cancellation_pap']        = 0
+
         # Dynamic per-source
         for prefix in self.INT_PREFIXES:
             for key in all_keys:
@@ -402,10 +398,10 @@ class CdtJourneyReportWizard(models.TransientModel):
         m = self._empty_metrics(all_keys)
         appointments = self._get_appointments(clinic)
 
-        # Prevent the same sale-order line being counted more than once
-        # per clinic (multiple appointments can share one SO).
         seen_diag_so_lines = set()
         seen_fit_so_lines  = set()
+        seen_cancel_ha     = set()
+        seen_cancel_pap    = set()
 
         for appt in appointments:
             source_key = self._get_source_key_for_appointment(appt, source_map)
@@ -603,6 +599,47 @@ class CdtJourneyReportWizard(models.TransientModel):
                 m['fitt_rev_ha'] += fit_rev
                 bump('fit', fit_rev)
 
+            # -----------------------------------------------------
+            # BLOCK F: CANCELLATIONS (HA & PAP)
+            #   Source of truth:
+            #     - appointment cancelled (status == 'cancelled')
+            #     - OR linked sale order cancelled (state == 'cancel')
+            #     - OR linked return order exists on appointment/sale order
+            # -----------------------------------------------------
+            appt_cancelled = (appt.status == 'cancelled')
+            so_cancelled = bool(sale_order and sale_order.state == 'cancel')
+
+            # Return order can live on the appointment OR on the sale order.
+            # Adjust if your field is on sale.order only.
+            return_order = (
+                getattr(appt, 'return_order_id', False)
+                or (getattr(sale_order, 'return_order_id', False) if sale_order else False)
+            )
+            has_return = bool(return_order)
+
+            is_cancel_event = appt_cancelled or so_cancelled or has_return
+
+            if is_cancel_event:
+                appt_type = self._appt_type_name(appt)
+
+                # Cancellation HA — HA / diagnostics / hearing test / fitting / tinnitus
+                if appt_type in self.DIAG_HA_APPT_TYPES or \
+                   self._is_fitting_type(appt) or \
+                   self._is_device_sale_type(appt):
+                    dedupe_key = ('ha', appt.id)
+                    if dedupe_key not in seen_cancel_ha:
+                        seen_cancel_ha.add(dedupe_key)
+                        m['cancellation_ha'] += 1
+                        bump('can_ha', 1)
+
+                # Cancellation PAP — Sleep only
+                if self._is_sleep_type(appt):
+                    dedupe_key = ('pap', appt.id)
+                    if dedupe_key not in seen_cancel_pap:
+                        seen_cancel_pap.add(dedupe_key)
+                        m['cancellation_pap'] += 1
+                        bump('can_pap', 1)
+
         # -----------------------------------------------------------------
         # NET REVENUE ROLLUPS
         # -----------------------------------------------------------------
@@ -679,9 +716,6 @@ class CdtJourneyReportWizard(models.TransientModel):
         output = io.BytesIO()
         workbook = xlsxwriter.Workbook(output, {'in_memory': True})
 
-        # -----------------------------------------------------------------
-        # FORMATS
-        # -----------------------------------------------------------------
         parent_header_format = workbook.add_format({
             'bold': True, 'text_wrap': True, 'valign': 'vcenter', 'align': 'center',
             'fg_color': '#1F4E78', 'font_color': 'white', 'border': 1, 'font_size': 10
@@ -815,9 +849,6 @@ class CdtJourneyReportWizard(models.TransientModel):
             },
         }
 
-        # -----------------------------------------------------------------
-        # WORKSHEET — three-row header
-        # -----------------------------------------------------------------
         sheet_name = self.report_type.upper()
         ws = workbook.add_worksheet(sheet_name)
         ws.set_zoom(70)
@@ -865,10 +896,9 @@ class CdtJourneyReportWizard(models.TransientModel):
             ('GROSS REVENUE (HA)',                       'gr',       'currency'),
             ('FITTING REVENUE (HA)',                     'fit',      'currency'),
 
-
-            ('MRP (AUDIOLOGY DIAGNOSTICS)',                   'mrpgh',    'currency'),
-            ('DISCOUNT (AUDIOLOGY DIAGNOSTICS)',              'discgh',   'currency'),
-            ('GROSS REVENUE (DIAGNOSTICS) ',         'dgha',     'currency'),
+            ('MRP (AUDIOLOGY DIAGNOSTICS)',              'mrpgh',    'currency'),
+            ('DISCOUNT (AUDIOLOGY DIAGNOSTICS)',         'discgh',   'currency'),
+            ('GROSS REVENUE (DIAGNOSTICS)',              'dgha',     'currency'),
 
             # Speech
             ('TOTAL # SPEECH APPT BOOKED',               'sphb',     'number'),
@@ -878,11 +908,9 @@ class CdtJourneyReportWizard(models.TransientModel):
             ('DISCOUNT (SPEECH)',                        'discsp',   'currency'),
             ('GROSS REVENUE (SPEECH)',                   'sgr',      'currency'),
 
-
-            ('MRP (SPEECH - Assessment +Therapy)',                             'mrpgp',    'currency'),
-            ('DISCOUNT (SPEECH - Assessment +Therapy)',                        'discgp',   'currency'),
-            ('GROSS REVENUE (SPEECH - Assessment +Therapy)',                   'dgsp',      'currency'),
-
+            ('MRP (SPEECH - Assessment +Therapy)',       'mrpgp',    'currency'),
+            ('DISCOUNT (SPEECH - Assessment +Therapy)',  'discgp',   'currency'),
+            ('GROSS REVENUE (SPEECH - Assessment +Therapy)', 'dgsp', 'currency'),
 
             # Sleep
             ('TOTAL # SLEEP APPT BOOKED',                'slpb',     'number'),
@@ -892,9 +920,6 @@ class CdtJourneyReportWizard(models.TransientModel):
             ('DISCOUNT (SLEEP)',                         'discsl',   'currency'),
             ('GROSS REVENUE (SLEEP)',                    'slgr',     'currency'),
 
-            # Diagnostics Revenue
-
-
             ('MRP (DIAGNOSTICS) (SLEEP)',                'mrpgl',    'currency'),
             ('DISCOUNT (DIAGNOSTICS) (SLEEP)',           'discgl',   'currency'),
             ('GROSS REVENUE (DIAGNOSTICS) (SLEEP)',      'dgsl',     'currency'),
@@ -903,6 +928,10 @@ class CdtJourneyReportWizard(models.TransientModel):
             ('TOTAL NET REVENUE (DEVICE/THERAPY)',       'nr_dev',   'currency'),
             ('TOTAL NET REVENUE (DIAGNOSTICS)',          'nr_diag',  'currency'),
             ('TOTAL NET REVENUE ALL SERVICES',           'nr_all',   'currency'),
+
+            # NEW: Cancellations
+            ('Cancellation HA',                          'can_ha',   'number'),
+            ('Cancellation PAP',                         'can_pap',  'number'),
         ]
 
         col = 9
@@ -1020,6 +1049,10 @@ class CdtJourneyReportWizard(models.TransientModel):
             'nr_dev':  'net_rev_device',
             'nr_diag': 'net_rev_diag',
             'nr_all':  'net_rev_all',
+
+            # NEW
+            'can_ha':  'cancellation_ha',
+            'can_pap': 'cancellation_pap',
         }
 
         def _is_ratio(k):
@@ -1133,9 +1166,6 @@ class CdtJourneyReportWizard(models.TransientModel):
         ws.freeze_panes(DATA_START_ROW, 9)
         workbook.close()
 
-        # -----------------------------------------------------------------
-        # DOWNLOAD
-        # -----------------------------------------------------------------
         file_data = output.getvalue()
         today = fields.Date.today()
         file_name = f"{self.file_name}_{self.report_type}_{today.strftime('%Y%m%d')}.xlsx"
@@ -1160,8 +1190,6 @@ class CdtJourneyReportWizard(models.TransientModel):
     # HELPERS
     # =====================================================================
     def _recalc_derived(self, m, all_keys=None):
-        """Recompute all ratio metrics on aggregate rows — never sum them."""
-        # overall ratios
         m['asp']      = (m['gross_rev_ha'] / m['ha_units']) \
                         if m.get('ha_units') else 0.0
         m['na_pct']   = (m['ht_attended'] / m['ht_booked']) * 100 \
@@ -1173,7 +1201,6 @@ class CdtJourneyReportWizard(models.TransientModel):
         m['bin_pct']  = (m['binaural'] / m['conversions_ha']) * 100 \
                         if m.get('conversions_ha') else 0.0
 
-        # per-source ratios
         if all_keys:
             for key in all_keys:
                 units  = m.get(f'ha_{key}', 0)
@@ -1189,7 +1216,6 @@ class CdtJourneyReportWizard(models.TransientModel):
                 m[f'conv_pct_{key}'] = (conv / hl) * 100 if hl else 0.0
                 m[f'bin_pct_{key}']  = (bin_ / conv) * 100 if conv else 0.0
 
-        # overall net revenue rollups (include Fitting)
         m['net_rev_device'] = (
             m.get('gross_rev_ha', 0.0)
             + m.get('gross_rev_speech', 0.0)
@@ -1203,7 +1229,6 @@ class CdtJourneyReportWizard(models.TransientModel):
         )
         m['net_rev_all']    = m['net_rev_device'] + m['net_rev_diag']
 
-        # per-source net revenue rollups (include Fitting)
         if all_keys:
             for key in all_keys:
                 m[f'nr_dev_{key}'] = (
