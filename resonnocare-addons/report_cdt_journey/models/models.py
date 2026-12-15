@@ -41,6 +41,7 @@ class CdtJourneyReportWizard(models.TransientModel):
     APPT_TYPE_SLEEP        = 'Sleep'
     APPT_TYPE_DEVICE_SALE  = 'Device Sale'
     APPT_TYPE_FITTING      = 'Fitting'
+    APPT_TYPE_ORDER_CANCEL = 'Order Cancel'
 
     HEARING_LOSS_OUTCOMES = ('HATS', 'RX', 'DEF', 'DRREF', 'USER')
     EXCLUDED_OUTCOMES     = ('ANSP', 'FTA')
@@ -230,6 +231,9 @@ class CdtJourneyReportWizard(models.TransientModel):
             return appointment.appointment_type_id.name
         return None
 
+    def _is_order_cancel_type(self, appointment):
+        return self._appt_type_name(appointment) == self.APPT_TYPE_ORDER_CANCEL
+
     def _outcome_codes(self, appointment):
         outcomes = appointment.appointment_outcome_ids
         codes = set()
@@ -324,6 +328,66 @@ class CdtJourneyReportWizard(models.TransientModel):
             ('appointment_date', '<=', self.date_to),
         ])
 
+    def _get_return_order_amount(self, return_order):
+        """Return the negative sale order amount from return_order_id."""
+        if not return_order:
+            return 0.0
+        amt = (
+            getattr(return_order, 'amount_total', None)
+            or getattr(return_order, 'amount_untaxed', None)
+            or getattr(return_order, 'amount', None)
+            or 0.0
+        )
+        try:
+            amt = float(amt)
+        except Exception:
+            amt = 0.0
+        # Return order amounts are cancellations => always negative
+        return -abs(amt)
+
+    def _classify_cancel_bucket(self, cancel_appt, return_order):
+        """Decide whether an Order Cancel appointment belongs to HA or PAP.
+        Checks the linked sale/return orders' products first, then falls back
+        to the appointment type / parent appointment.
+        """
+        # 1) Check products on return order or linked sale order lines
+        orders_to_check = []
+        if return_order:
+            orders_to_check.append(return_order)
+        so = getattr(cancel_appt, 'sale_order_id', False) or (
+            cancel_appt.parent_appointment_id.sale_order_id
+            if cancel_appt.parent_appointment_id else False
+        )
+        if so:
+            orders_to_check.append(so)
+
+        for order in orders_to_check:
+            for line in getattr(order, 'order_line', []):
+                product = getattr(line, 'product_id', False)
+                if not product:
+                    continue
+                tmpl = getattr(product, 'product_tmpl_id', product)
+                cat = getattr(tmpl, 'item_category', '') or ''
+                if 'Sleep' in str(cat) or (getattr(tmpl, 'item_type', '') or '').lower() == 'pap':
+                    return 'pap'
+                if self._is_ha_product(product):
+                    return 'ha'
+                if 'Speech' in str(cat):
+                    return 'ha'  # HA bucket fallback per current layout
+
+        # 2) Parent appointment type hint
+        if cancel_appt.parent_appointment_id:
+            if self._is_sleep_type(cancel_appt.parent_appointment_id):
+                return 'pap'
+            if (self._is_hearing_test_type(cancel_appt.parent_appointment_id) or
+                    self._is_diagnostic_type(cancel_appt.parent_appointment_id) or
+                    self._is_device_sale_type(cancel_appt.parent_appointment_id) or
+                    self._is_fitting_type(cancel_appt.parent_appointment_id)):
+                return 'ha'
+
+        # 3) Default: treat as HA cancellation
+        return 'ha'
+
     # =====================================================================
     # METRICS
     # =====================================================================
@@ -382,9 +446,9 @@ class CdtJourneyReportWizard(models.TransientModel):
         m['net_rev_diag']            = 0.0
         m['net_rev_all']             = 0.0
 
-        # Cancellations (standalone)
-        m['cancellation_ha']         = 0
-        m['cancellation_pap']        = 0
+        # Cancellations (standalone, negative amounts)
+        m['cancellation_ha']         = 0.0
+        m['cancellation_pap']        = 0.0
 
         # Dynamic per-source
         for prefix in self.INT_PREFIXES:
@@ -601,31 +665,24 @@ class CdtJourneyReportWizard(models.TransientModel):
                 bump('fit', fit_rev)
 
             # -----------------------------------------------------
-            # BLOCK F: CANCELLATIONS (HA & PAP)
-            #   Source of truth: return_order_id attached on the
-            #   appointment (or on the cancelled sale order).
-            #   Only count once per return order per clinic.
+            # BLOCK F: CANCELLATIONS (HA & PAP) — negative amounts
+            #   From Order Cancel appointments carrying return_order_id.
             # -----------------------------------------------------
             return_order = (
                 getattr(appt, 'return_order_id', False)
                 or (getattr(sale_order, 'return_order_id', False) if sale_order else False)
             )
-            if return_order:
+
+            if return_order and self._is_order_cancel_type(appt):
                 ro_id = return_order.id if hasattr(return_order, 'id') else return_order
                 if ro_id not in seen_return_orders:
                     seen_return_orders.add(ro_id)
-                    appt_type = self._appt_type_name(appt)
-
-                    # Cancellation HA: HA / Diagnostics / Hearing Test /
-                    # Tinnitus / Fitting / Device Sale
-                    if appt_type in self.DIAG_HA_APPT_TYPES or \
-                       self._is_fitting_type(appt) or \
-                       self._is_device_sale_type(appt):
-                        m['cancellation_ha'] += 1
-
-                    # Cancellation PAP: Sleep only
-                    if self._is_sleep_type(appt):
-                        m['cancellation_pap'] += 1
+                    cancel_amt = self._get_return_order_amount(return_order)
+                    bucket = self._classify_cancel_bucket(appt, return_order)
+                    if bucket == 'pap':
+                        m['cancellation_pap'] += cancel_amt
+                    else:
+                        m['cancellation_ha'] += cancel_amt
 
         # -----------------------------------------------------------------
         # NET REVENUE ROLLUPS
@@ -718,6 +775,10 @@ class CdtJourneyReportWizard(models.TransientModel):
         base_header_format = workbook.add_format({
             'bold': True, 'text_wrap': True, 'valign': 'vcenter', 'align': 'center',
             'fg_color': '#4472C4', 'font_color': 'white', 'border': 1, 'font_size': 9
+        })
+        cancel_header_format = workbook.add_format({
+            'bold': True, 'text_wrap': True, 'valign': 'vcenter', 'align': 'center',
+            'fg_color': '#C00000', 'font_color': 'white', 'border': 1, 'font_size': 9
         })
         text_format = workbook.add_format({
             'border': 1, 'font_size': 9, 'text_wrap': True, 'valign': 'vcenter'
@@ -916,9 +977,9 @@ class CdtJourneyReportWizard(models.TransientModel):
             ('TOTAL NET REVENUE (DIAGNOSTICS)',          'nr_diag',  'currency'),
             ('TOTAL NET REVENUE ALL SERVICES',           'nr_all',   'currency'),
 
-            # Standalone Cancellation columns
-            ('Cancellation HA',                          'can_ha',   'number'),
-            ('Cancellation PAP',                         'can_pap',  'number'),
+            # Standalone Cancellation columns (negative return order amounts)
+            ('Cancellation HA',                          'can_ha',   'currency'),
+            ('Cancellation PAP',                         'can_pap',  'currency'),
         ]
 
         col = 9
@@ -930,12 +991,12 @@ class CdtJourneyReportWizard(models.TransientModel):
 
             if is_single:
                 # Row 0: metric name
-                ws.write(HEADER_ROW_METRIC, start_col, metric_name, base_header_format)
+                ws.write(HEADER_ROW_METRIC, start_col, metric_name, cancel_header_format)
                 # Row 1: OVERALL
                 ws.merge_range(HEADER_ROW_PARENT, start_col,
                                HEADER_ROW_CHILD,  start_col,
                                'OVERALL', overall_header_format)
-                ws.set_column(start_col, start_col, 14)
+                ws.set_column(start_col, start_col, 16)
 
                 metric_start_cols[prefix] = {
                     'start': start_col,
