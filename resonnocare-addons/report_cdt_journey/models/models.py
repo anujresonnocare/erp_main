@@ -866,8 +866,8 @@ class CdtJourneyReportWizard(models.TransientModel):
             ('FITTING REVENUE (HA)',                     'fit',      'currency'),
 
 
-            ('MRP (DIAGNOSTICS)',                   'mrpgh',    'currency'),
-            ('DISCOUNT (DIAGNOSTICS)',              'discgh',   'currency'),
+            ('MRP (AUDIOLOGY DIAGNOSTICS)',                   'mrpgh',    'currency'),
+            ('DISCOUNT (AUDIOLOGY DIAGNOSTICS)',              'discgh',   'currency'),
             ('GROSS REVENUE (DIAGNOSTICS) ',         'dgha',     'currency'),
 
             # Speech
@@ -879,9 +879,10 @@ class CdtJourneyReportWizard(models.TransientModel):
             ('GROSS REVENUE (SPEECH)',                   'sgr',      'currency'),
 
 
-            ('MRP (DIAGNOSTICS) (SPEECH)',               'mrpgp',    'currency'),
-            ('DISCOUNT (DIAGNOSTICS) (SPEECH)',          'discgp',   'currency'),
-            ('GROSS REVENUE (DIAGNOSTICS) (SPEECH)',     'dgsp',     'currency'),
+            ('MRP (SPEECH - Assessment +Therapy)',                             'mrpgp',    'currency'),
+            ('DISCOUNT (SPEECH - Assessment +Therapy)',                        'discgp',   'currency'),
+            ('GROSS REVENUE (SPEECH - Assessment +Therapy)',                   'dgsp',      'currency'),
+
 
             # Sleep
             ('TOTAL # SLEEP APPT BOOKED',                'slpb',     'number'),
