@@ -67,22 +67,22 @@
 
                         
                 <!-- Create Cancel Appointment button (shows on original appointment with sale order) -->
-                <button name="action_create_cancel_appointment" 
+                <!-- <button name="action_create_cancel_appointment" 
                         string="Cancel Order"
                         type="object" 
                         class="oe_stat_button"
                         icon="fa-times-circle"
                         invisible="exchange_order_id or not sale_order_id or status not in ['completed', 'in_consultation'] or has_cancellation_appointment"
-                        help="Create a cancellation appointment for this order"/>
+                        help="Create a cancellation appointment for this order"/> -->
                 
                 <!-- Process Cancellation button (shows on cancellation appointment) -->
-                <button name="action_process_cancellation" 
+                <!-- <button name="action_process_cancellation" 
                         string="Process Cancellation"
                         type="object" 
                         class="oe_stat_button"
                         icon="fa-check-circle"
                         invisible="not cancellation_amount or cancellation_processed"
-                        help="Process the cancellation, create return and credit note"/>
+                        help="Process the cancellation, create return and credit note"/> -->
                 
                 <!-- View Cancellation Appointments (shows on original appointment) -->
                 <button name="action_view_cancellation_appointments" 
@@ -110,28 +110,28 @@
                         invisible="not return_order_id or not cancellation_processed"/>
                 
                 <!-- View Credit Note -->
-                <button name="action_view_credit_note" 
+                <!-- <button name="action_view_credit_note" 
                         string="Credit Note"
                         type="object" 
                         class="oe_stat_button"
                         icon="fa-file-invoice"
-                        invisible="not credit_note_id or not cancellation_processed"/>
+                        invisible="not credit_note_id or not cancellation_processed"/> -->
 
                 <!-- View Exchange Order -->
-                <button name="action_view_exchange_order" 
+                <!-- <button name="action_view_exchange_order" 
                         string="Exchange Order"
                         type="object" 
                         class="oe_stat_button"
                         icon="fa-exchange"
-                        invisible="not exchange_order_id or not sale_order_id  or status not in ['completed', 'in_consultation'] or has_cancellation_appointment"/>
+                        invisible="not exchange_order_id or not sale_order_id  or status not in ['completed', 'in_consultation'] or has_cancellation_appointment"/> -->
 
                 <!-- Create Exchange button -->
-                <button name="action_create_exchange_wizard" 
+                <!-- <button name="action_create_exchange_wizard" 
                         string="Create Exchange"
                         type="object" 
                         class="oe_stat_button btn-primary"
                         icon="fa-exchange"
-                        invisible="exchange_return_order_id or not sale_order_id  or status not in ['completed', 'in_consultation'] or has_cancellation_appointment"/>
+                        invisible="exchange_return_order_id or not sale_order_id  or status not in ['completed', 'in_consultation'] or has_cancellation_appointment"/> -->
 
 
             </div>
@@ -159,7 +159,7 @@
                         type="object" 
                         class="oe_stat_button"
                         icon="fa-times-circle"
-                        invisible="exchange_order_id or not sale_order_id or status not in ['completed', 'in_consultation'] or has_cancellation_appointment"
+                        invisible="exchange_order_id or not sale_order_id or status not in ['completed', 'in_consultation'] or has_cancellation_appointment or appointment_type_id.name != 'Order Cancel'"
                         help="Create a cancellation appointment for this order"/>
                 
                 <!-- Process Cancellation button (shows on cancellation appointment) -->
