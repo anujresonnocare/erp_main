@@ -63,7 +63,7 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
             self.date_to = False
 
     # ------------------------------------------------------------------ #
-    #  ENTRY POINT                                                       #
+    #  ENTRY POINT (EXISTING)                                            #
     # ------------------------------------------------------------------ #
     def generate_report(self):
         self.ensure_one()
@@ -79,10 +79,26 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
         return False
 
     # ------------------------------------------------------------------ #
+    #  DATE RANGE HELPER FOR ALL REPORT TYPES                            #
+    # ------------------------------------------------------------------ #
+    def _compute_date_range_for_type(self, rtype):
+        today = fields.Date.today()
+        if rtype == 'ytd':
+            return date(today.year, 1, 1), today
+        elif rtype == 'mtd':
+            return date(today.year, today.month, 1), today
+        elif rtype == 'wtd':
+            monday = today - relativedelta(days=today.weekday())
+            return monday, today
+        elif rtype == 'yday':
+            yesterday = today - relativedelta(days=1)
+            return yesterday, yesterday
+        return self.date_from, self.date_to
+
+    # ------------------------------------------------------------------ #
     #  FILTERS + HELPERS                                                 #
     # ------------------------------------------------------------------ #
     def _get_appointment_type(self, keyword, required=True):
-        """Exact-by-name appointment type lookup."""
         ApptType = self.env['resonnocare.appointment.type']
         rec = ApptType.search([('name', '=ilike', keyword)], limit=1)
         if rec:
@@ -115,12 +131,8 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
                 or '')
 
     def _product_category(self, line):
-        """
-        Categorize products: HA, Diagnostic, or Accessory (everything else).
-        """
         if not line.product_id:
             return 'Other'
-
         item_type = self._get_item_type(line.product_id)
         if item_type == 'ha':
             return 'HA'
@@ -128,12 +140,9 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
             return 'Diagnostic'
         if line.product_id.type == 'service':
             return 'Diagnostic'
-
-        # Anything else is treated as an Accessory
         return 'Accessory'
 
     def _is_service_or_diagnostic(self, line):
-        """Serial numbers must be blank for service/diagnostic lines."""
         if not line.product_id:
             return True
         if line.product_id.type == 'service':
@@ -161,7 +170,6 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
         return 0.0, 0.0
 
     def _calculate_gst(self, line):
-        """GST / tax amount on the sale line."""
         gst_amount = 0.0
         if hasattr(line, 'price_tax') and line.price_tax:
             gst_amount = line.price_tax or 0.0
@@ -243,8 +251,6 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
                 continue
 
             category = self._product_category(line)
-
-            # Strict category checking based on the appointment type
             if category not in ('HA', 'Accessory', 'Diagnostic'):
                 continue
             if allowed_categories is not None and category not in allowed_categories:
@@ -451,101 +457,118 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
         return ordered
 
     # ------------------------------------------------------------------ #
-    #  EXCEL REPORT                                                      #
+    #  FORMAT BUILDER                                                    #
     # ------------------------------------------------------------------ #
-    def _generate_excel_report(self):
-        fitting_rows = self._get_fitting_data()
-        device_rows = self._get_device_sale_data()
-        diagnostic_rows = self._get_diagnostic_data()
-        cancel_rows = self._get_order_cancellation_data()
+    def _build_excel_formats(self, workbook):
+        return {
+            'header': workbook.add_format({
+                'bold': True, 'text_wrap': True, 'valign': 'vcenter',
+                'align': 'center', 'fg_color': '#D9E1F2', 'border': 1, 'font_size': 10,
+            }),
+            'text': workbook.add_format({'border': 1, 'font_size': 10, 'text_wrap': True}),
+            'date': workbook.add_format({'border': 1, 'font_size': 10, 'num_format': 'dd-mmm-yyyy'}),
+            'number': workbook.add_format({'num_format': '#,##0', 'border': 1, 'font_size': 10}),
+            'currency': workbook.add_format({'num_format': '#,##0.00', 'border': 1, 'font_size': 10}),
+            'percent': workbook.add_format({'num_format': '0.00%', 'border': 1, 'font_size': 10}),
+            'cancel': workbook.add_format({'border': 1, 'font_size': 10, 'fg_color': '#FFC0C0'}),
+            'region': workbook.add_format({
+                'bold': True, 'font_size': 12, 'bg_color': '#4472C4',
+                'font_color': 'white', 'border': 1, 'align': 'left',
+            }),
+            'asm': workbook.add_format({
+                'bold': True, 'font_size': 11, 'bg_color': '#8EA9DB',
+                'border': 1, 'align': 'left',
+            }),
+            'clinic': workbook.add_format({
+                'bold': True, 'font_size': 10, 'bg_color': '#D9E1F2',
+                'border': 1, 'align': 'left',
+            }),
+            'clinic_total': workbook.add_format({
+                'bold': True, 'bg_color': '#FFF2CC', 'border': 1,
+                'num_format': '#,##0.00', 'font_size': 10,
+            }),
+            'summary': workbook.add_format({
+                'bold': True, 'bg_color': '#E2EFDA', 'border': 1,
+                'num_format': '#,##0.00', 'font_size': 10,
+            }),
+            'asm_total': workbook.add_format({
+                'bold': True, 'bg_color': '#FFD966', 'border': 1,
+                'num_format': '#,##0.00', 'font_size': 10,
+            }),
+            'region_total': workbook.add_format({
+                'bold': True, 'bg_color': '#ED7D31', 'font_color': 'white',
+                'border': 1, 'num_format': '#,##0.00', 'font_size': 11,
+            }),
+            'grand_total': workbook.add_format({
+                'bold': True, 'bg_color': '#000000', 'font_color': 'white',
+                'border': 1, 'num_format': '#,##0.00', 'font_size': 12,
+            }),
+            'report_summary_title': workbook.add_format({
+                'bold': True, 'font_size': 12, 'bg_color': '#4472C4',
+                'font_color': 'white', 'border': 1, 'align': 'left',
+            }),
+            'report_summary_header': workbook.add_format({
+                'bold': True, 'bg_color': '#D9E1F2', 'border': 1,
+                'font_size': 10, 'align': 'center', 'text_wrap': True,
+            }),
+            'report_summary_asm': workbook.add_format({
+                'bold': True, 'bg_color': '#FFD966', 'border': 1,
+                'num_format': '#,##0.00', 'font_size': 10,
+            }),
+            'report_summary_region': workbook.add_format({
+                'bold': True, 'bg_color': '#ED7D31', 'font_color': 'white',
+                'border': 1, 'num_format': '#,##0.00', 'font_size': 10,
+            }),
+            'report_summary_india': workbook.add_format({
+                'bold': True, 'bg_color': '#000000', 'font_color': 'white',
+                'border': 1, 'num_format': '#,##0.00', 'font_size': 11,
+            }),
+            'report_summary_text_asm': workbook.add_format({
+                'bold': True, 'bg_color': '#FFD966', 'border': 1, 'font_size': 10,
+            }),
+            'report_summary_text_region': workbook.add_format({
+                'bold': True, 'bg_color': '#ED7D31', 'font_color': 'white',
+                'border': 1, 'font_size': 10,
+            }),
+            'report_summary_text_india': workbook.add_format({
+                'bold': True, 'bg_color': '#000000', 'font_color': 'white',
+                'border': 1, 'font_size': 11,
+            }),
+            'title': workbook.add_format({
+                'bold': True, 'font_size': 14, 'align': 'center', 'valign': 'vcenter',
+            }),
+        }
 
-        all_rows = fitting_rows + device_rows + diagnostic_rows + cancel_rows
-        if not all_rows:
-            raise ValidationError(_('No data found for the selected criteria.'))
+    # ------------------------------------------------------------------ #
+    #  WRITE ONE SHEET TO WORKBOOK (REUSED)                              #
+    # ------------------------------------------------------------------ #
+    def _write_sheet_to_workbook(self, workbook, sheet_name, all_rows, grouped, formats):
+        worksheet = workbook.add_worksheet(sheet_name)
 
-        grouped = self._group_entries(all_rows)
-
-        output = io.BytesIO()
-        workbook = xlsxwriter.Workbook(output)
-        worksheet = workbook.add_worksheet(self.report_type.upper())
-
-        header_format = workbook.add_format({
-            'bold': True, 'text_wrap': True, 'valign': 'vcenter',
-            'align': 'center', 'fg_color': '#D9E1F2', 'border': 1, 'font_size': 10,
-        })
-        text_format = workbook.add_format({'border': 1, 'font_size': 10, 'text_wrap': True})
-        date_format = workbook.add_format({'border': 1, 'font_size': 10, 'num_format': 'dd-mmm-yyyy'})
-        number_format = workbook.add_format({'num_format': '#,##0', 'border': 1, 'font_size': 10})
-        currency_format = workbook.add_format({'num_format': '#,##0.00', 'border': 1, 'font_size': 10})
-        percent_format = workbook.add_format({'num_format': '0.00%', 'border': 1, 'font_size': 10})
-        cancel_format = workbook.add_format({'border': 1, 'font_size': 10, 'fg_color': '#FFC0C0'})
-
-        region_format = workbook.add_format({
-            'bold': True, 'font_size': 12, 'bg_color': '#4472C4',
-            'font_color': 'white', 'border': 1, 'align': 'left',
-        })
-        asm_format = workbook.add_format({
-            'bold': True, 'font_size': 11, 'bg_color': '#8EA9DB',
-            'border': 1, 'align': 'left',
-        })
-        clinic_format = workbook.add_format({
-            'bold': True, 'font_size': 10, 'bg_color': '#D9E1F2',
-            'border': 1, 'align': 'left',
-        })
-        clinic_total_format = workbook.add_format({
-            'bold': True, 'bg_color': '#FFF2CC', 'border': 1,
-            'num_format': '#,##0.00', 'font_size': 10,
-        })
-        summary_format = workbook.add_format({
-            'bold': True, 'bg_color': '#E2EFDA', 'border': 1,
-            'num_format': '#,##0.00', 'font_size': 10,
-        })
-        asm_total_format = workbook.add_format({
-            'bold': True, 'bg_color': '#FFD966', 'border': 1,
-            'num_format': '#,##0.00', 'font_size': 10,
-        })
-        region_total_format = workbook.add_format({
-            'bold': True, 'bg_color': '#ED7D31', 'font_color': 'white',
-            'border': 1, 'num_format': '#,##0.00', 'font_size': 11,
-        })
-        grand_total_format = workbook.add_format({
-            'bold': True, 'bg_color': '#000000', 'font_color': 'white',
-            'border': 1, 'num_format': '#,##0.00', 'font_size': 12,
-        })
-        report_summary_title_format = workbook.add_format({
-            'bold': True, 'font_size': 12, 'bg_color': '#4472C4',
-            'font_color': 'white', 'border': 1, 'align': 'left',
-        })
-        report_summary_header_format = workbook.add_format({
-            'bold': True, 'bg_color': '#D9E1F2', 'border': 1,
-            'font_size': 10, 'align': 'center', 'text_wrap': True,
-        })
-        report_summary_asm_format = workbook.add_format({
-            'bold': True, 'bg_color': '#FFD966', 'border': 1,
-            'num_format': '#,##0.00', 'font_size': 10,
-        })
-        report_summary_region_format = workbook.add_format({
-            'bold': True, 'bg_color': '#ED7D31', 'font_color': 'white',
-            'border': 1, 'num_format': '#,##0.00', 'font_size': 10,
-        })
-        report_summary_india_format = workbook.add_format({
-            'bold': True, 'bg_color': '#000000', 'font_color': 'white',
-            'border': 1, 'num_format': '#,##0.00', 'font_size': 11,
-        })
-        report_summary_text_asm = workbook.add_format({
-            'bold': True, 'bg_color': '#FFD966', 'border': 1, 'font_size': 10,
-        })
-        report_summary_text_region = workbook.add_format({
-            'bold': True, 'bg_color': '#ED7D31', 'font_color': 'white',
-            'border': 1, 'font_size': 10,
-        })
-        report_summary_text_india = workbook.add_format({
-            'bold': True, 'bg_color': '#000000', 'font_color': 'white',
-            'border': 1, 'font_size': 11,
-        })
-        title_format = workbook.add_format({
-            'bold': True, 'font_size': 14, 'align': 'center', 'valign': 'vcenter',
-        })
+        header_format = formats['header']
+        text_format = formats['text']
+        date_format = formats['date']
+        number_format = formats['number']
+        currency_format = formats['currency']
+        percent_format = formats['percent']
+        cancel_format = formats['cancel']
+        region_format = formats['region']
+        asm_format = formats['asm']
+        clinic_format = formats['clinic']
+        clinic_total_format = formats['clinic_total']
+        summary_format = formats['summary']
+        asm_total_format = formats['asm_total']
+        region_total_format = formats['region_total']
+        grand_total_format = formats['grand_total']
+        report_summary_title_format = formats['report_summary_title']
+        report_summary_header_format = formats['report_summary_header']
+        report_summary_asm_format = formats['report_summary_asm']
+        report_summary_region_format = formats['report_summary_region']
+        report_summary_india_format = formats['report_summary_india']
+        report_summary_text_asm = formats['report_summary_text_asm']
+        report_summary_text_region = formats['report_summary_text_region']
+        report_summary_text_india = formats['report_summary_text_india']
+        title_format = formats['title']
 
         headers = [
             'Store Name', 'StoreCode', 'City', 'State', 'Area Manager', 'Region',
@@ -576,7 +599,6 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
             worksheet.write(1, c, h, header_format)
             worksheet.set_column(c, c, w)
 
-        # Ensure summary table columns 0..9 are wide enough for long headers
         summary_widths = [22, 26, 10, 16, 14, 16, 18, 20, 12, 18]
         for c, w in enumerate(summary_widths):
             cur = widths[c] if c < len(widths) else 0
@@ -653,7 +675,6 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
             row += 1
 
         def write_summary(entries):
-            """Write Pending Fitting / Fitting / Order Cancel summary before clinic total."""
             nonlocal row
             pending_entries = [e for e in entries if e['entry_type'] == 'Device Sale'
                                and e.get('status') == 'Fitting Pending']
@@ -683,14 +704,7 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
                 row += 1
 
         def write_end_summary_table(entries):
-            """
-            Final summary table with 10 columns:
-            Region | ABM | Quantity | Order MRP | Discount | Value
-                   | Gross Sale Value | Net HA Revenue | GST | Total Amount
-            ABMs are nested under their Region.
-            """
             nonlocal row
-
             SUM_HEADERS = [
                 'Region', 'ABM', 'Quantity', 'Order MRP (Rs.)',
                 'Discount (Rs.)', 'Value (Rs.)', 'Gross Sale Value (Rs.)',
@@ -704,7 +718,6 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
                 value = sum(e['sale'] or 0 for e in ents)
                 gst = sum(e.get('gst') or 0 for e in ents)
                 gross_sale_value = value + gst
-                # Net HA Revenue = sum of sale for products with item_type == 'ha'
                 net_ha = sum(e['sale'] or 0 for e in ents
                              if (e.get('item_type') or '').lower() == 'ha')
                 total_amount = gross_sale_value
@@ -720,17 +733,13 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
                     worksheet.write(row, 2 + i, v, num_fmt)
                 row += 1
 
-            # Title
             worksheet.merge_range(row, 0, row, 9, 'SUMMARY',
                                   report_summary_title_format)
             row += 1
-
-            # Headers
             for c, h in enumerate(SUM_HEADERS):
                 worksheet.write(row, c, h, report_summary_header_format)
             row += 1
 
-            # Group entries: region -> abm -> entries
             region_abm = {}
             for r in entries:
                 clinic = r.get('clinic')
@@ -740,7 +749,6 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
                        if clinic and clinic.area_manager_id else 'Unassigned ABM')
                 region_abm.setdefault(region, {}).setdefault(abm, []).append(r)
 
-            # Write Region rows with their ABM rows nested below
             for region in sorted(region_abm.keys()):
                 region_entries = []
                 for abm_entries in region_abm[region].values():
@@ -766,7 +774,6 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
                         report_summary_asm_format,
                     )
 
-            # India total
             india_vals = _calc(entries)
             _write_row(
                 'INDIA TOTAL', '',
@@ -776,7 +783,7 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
                 report_summary_india_format,
             )
 
-            row += 1  # spacer
+            row += 1
 
         type_order = {
             'Fitting': 0,
@@ -804,9 +811,7 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
                     for e in entries:
                         write_entry(e)
 
-                    # Summary of Pending Fitting / Fitting / Order Cancel before clinic total
                     write_summary(entries)
-
                     write_total(f'CLINIC TOTAL - {clinic_name}', entries, clinic_total_format)
                     asm_rows_all.extend(entries)
                     region_rows_all.extend(entries)
@@ -816,10 +821,30 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
             write_total(f'REGION TOTAL - {region_name}', region_rows_all, region_total_format)
 
         write_total('GRAND TOTAL', all_rows, grand_total_format)
-
-        # End summary table: Region -> ABM nested, then India total
         write_end_summary_table(all_rows)
 
+    # ------------------------------------------------------------------ #
+    #  EXISTING SINGLE REPORT GENERATION                                 #
+    # ------------------------------------------------------------------ #
+    def _generate_excel_report(self):
+        fitting_rows = self._get_fitting_data()
+        device_rows = self._get_device_sale_data()
+        diagnostic_rows = self._get_diagnostic_data()
+        cancel_rows = self._get_order_cancellation_data()
+
+        all_rows = fitting_rows + device_rows + diagnostic_rows + cancel_rows
+        if not all_rows:
+            raise ValidationError(_('No data found for the selected criteria.'))
+
+        grouped = self._group_entries(all_rows)
+
+        output = io.BytesIO()
+        workbook = xlsxwriter.Workbook(output)
+        formats = self._build_excel_formats(workbook)
+
+        self._write_sheet_to_workbook(
+            workbook, self.report_type.upper(), all_rows, grouped, formats
+        )
         workbook.close()
 
         file_data = output.getvalue()
@@ -839,6 +864,106 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
             'url': f'/web/content/{attachment.id}?download=true',
             'target': 'new',
         }
+
+    # ------------------------------------------------------------------ #
+    #  NEW: ALL REPORT TYPES IN ONE WORKBOOK + EMAIL (NO CUSTOM)         #
+    # ------------------------------------------------------------------ #
+    def action_generate_all_reports_and_email(self):
+        if not self:
+            today = fields.Date.today()
+            self = self.create({
+                'date_from': date(today.year, 1, 1),
+                'date_to': today,
+                'report_type': 'ytd',
+                'file_name': 'CDT_Journey_Report',
+            })
+        self.ensure_one()
+
+        all_types = [
+            ('ytd', 'YTD'),
+            ('mtd', 'MTD'),
+            ('wtd', 'WTD'),
+            ('yday', 'YDAY'),
+        ]
+
+        output = io.BytesIO()
+        workbook = xlsxwriter.Workbook(output)
+        formats = self._build_excel_formats(workbook)
+
+        original_from, original_to = self.date_from, self.date_to
+        sheets_written = 0
+
+        for rtype, sheet_name in all_types:
+            d_from, d_to = self._compute_date_range_for_type(rtype)
+            if not d_from or not d_to or d_from > d_to:
+                continue
+
+            self.date_from, self.date_to = d_from, d_to
+
+            fitting_rows = self._get_fitting_data()
+            device_rows = self._get_device_sale_data()
+            diagnostic_rows = self._get_diagnostic_data()
+            cancel_rows = self._get_order_cancellation_data()
+
+            all_rows = fitting_rows + device_rows + diagnostic_rows + cancel_rows
+            if not all_rows:
+                continue
+
+            grouped = self._group_entries(all_rows)
+            self._write_sheet_to_workbook(
+                workbook, sheet_name, all_rows, grouped, formats
+            )
+            sheets_written += 1
+
+        self.date_from, self.date_to = original_from, original_to
+
+        if not sheets_written:
+            raise ValidationError(_('No data found for any of the report periods.'))
+
+        workbook.close()
+
+        file_data = output.getvalue()
+        today = fields.Date.today()
+        file_name = f"{self.file_name}_ALL_REPORTS_{today.strftime('%Y%m%d')}.xlsx"
+        file_data_base64 = base64.b64encode(file_data)
+
+        attachment = self.env['ir.attachment'].create({
+            'name': file_name,
+            'type': 'binary',
+            'datas': file_data_base64,
+            'mimetype': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'res_model': self._name,
+            'res_id': self.id,
+        })
+
+        self._send_report_email(attachment, file_name)
+
+        return {
+            'type': 'ir.actions.act_url',
+            'url': f'/web/content/{attachment.id}?download=true',
+            'target': 'new',
+        }
+
+    def _send_report_email(self, attachment, file_name):
+        emails = [
+            'head1@example.com',
+            'head2@example.com',
+            'manager@example.com',
+        ]
+        subject = f"CDT Sale HA/Accessories/Diagnostic Report - {file_name}"
+        body = (
+            "<p>Hello,</p>"
+            "<p>Please find attached the consolidated Sale HA/Accessories/Diagnostic "
+            "Report containing all report types (YTD, MTD, WTD, Yesterday).</p>"
+            "<p>Regards,<br/>Odoo System</p>"
+        )
+        mail = self.env['mail.mail'].create({
+            'subject': subject,
+            'body_html': body,
+            'email_to': ','.join(emails),
+            'attachment_ids': [(4, attachment.id)],
+        })
+        mail.send()
 
     def _generate_pdf_report(self):
         raise ValidationError(_('PDF report generation is not yet implemented. '

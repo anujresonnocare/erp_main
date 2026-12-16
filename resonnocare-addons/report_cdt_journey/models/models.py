@@ -1254,15 +1254,26 @@ class CdtJourneyReportWizard(models.TransientModel):
     # =====================================================================
     # NEW: ALL REPORT TYPES IN ONE WORKBOOK + EMAIL
     # =====================================================================
+    # =====================================================================
+    # NEW: ALL REPORT TYPES IN ONE WORKBOOK + EMAIL (NO CUSTOM SHEET)
+    # =====================================================================
     def action_generate_all_reports_and_email(self):
+        if not self:
+            today = fields.Date.today()
+            self = self.create({
+                'date_from': date(today.year, 1, 1),
+                'date_to': today,
+                'report_type': 'ytd',
+                'file_name': 'CDT_Journey_Report',
+            })
         self.ensure_one()
 
+        # Custom sheet removed - only these 4 sheets are generated
         all_types = [
             ('ytd', 'YTD'),
             ('mtd', 'MTD'),
             ('wtd', 'WTD'),
             ('yday', 'YDAY'),
-            ('custom', 'CUSTOM'),
         ]
 
         clinics = self._get_clinics()
@@ -1283,13 +1294,7 @@ class CdtJourneyReportWizard(models.TransientModel):
         original_from, original_to = self.date_from, self.date_to
 
         for rtype, sheet_name in all_types:
-            d_from, d_to = self._compute_date_range_for_type(
-                rtype,
-                custom_from=original_from if rtype == 'custom' else None,
-                custom_to=original_to if rtype == 'custom' else None,
-            )
-            if rtype == 'custom' and (not d_from or not d_to):
-                continue
+            d_from, d_to = self._compute_date_range_for_type(rtype)
             if not d_from or not d_to or d_from > d_to:
                 continue
 

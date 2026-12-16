@@ -3,6 +3,7 @@
 from odoo import models, fields, api, _
 from odoo.exceptions import ValidationError
 from datetime import date, datetime, time
+from dateutil.relativedelta import relativedelta
 import base64
 import io
 import logging
@@ -21,6 +22,13 @@ class PaymentDetailsExcelWizard(models.TransientModel):
 
     date_from = fields.Date(string='Receipt Date From', required=True)
     date_to = fields.Date(string='Receipt Date To', required=True)
+    report_type = fields.Selection([
+        ('ytd', 'Year to Date'),
+        ('mtd', 'Month to Date'),
+        ('wtd', 'Week to Date'),
+        ('yday', 'Yesterday'),
+        ('custom', 'Custom Range'),
+    ], string='Report Type', default='ytd', required=True)
 
     payment_mode_filter = fields.Selection([
         ('all', 'All'),
@@ -36,9 +44,13 @@ class PaymentDetailsExcelWizard(models.TransientModel):
         help='Leave empty for all clinics.'
     )
     region_filter = fields.Char(string='Region')
+    file_name = fields.Char(
+        string='File Name',
+        default='Payment_Details_Report',
+    )
 
     # ------------------------------------------------------------------
-    # DEFAULTS
+    # DEFAULTS & ONCHANGE
     # ------------------------------------------------------------------
     @api.model
     def default_get(self, fields_list):
@@ -46,22 +58,53 @@ class PaymentDetailsExcelWizard(models.TransientModel):
         today = fields.Date.today()
         res.setdefault('date_from', date(today.year, 1, 1))
         res.setdefault('date_to', today)
+        res.setdefault('report_type', 'ytd')
         res.setdefault('payment_mode_filter', 'all')
         return res
 
+    @api.onchange('report_type')
+    def _onchange_report_type(self):
+        today = fields.Date.today()
+        if self.report_type == 'ytd':
+            self.date_from = date(today.year, 1, 1)
+            self.date_to = today
+        elif self.report_type == 'mtd':
+            self.date_from = date(today.year, today.month, 1)
+            self.date_to = today
+        elif self.report_type == 'wtd':
+            monday = today - relativedelta(days=today.weekday())
+            self.date_from = monday
+            self.date_to = today
+        elif self.report_type == 'yday':
+            yesterday = today - relativedelta(days=1)
+            self.date_from = yesterday
+            self.date_to = yesterday
+        else:
+            self.date_from = False
+            self.date_to = False
+
     # ------------------------------------------------------------------
-    # EXPORT
+    # EXISTING EXPORT (SINGLE)
     # ------------------------------------------------------------------
     def action_export_excel(self):
         self.ensure_one()
         if not xlsxwriter:
             raise ValidationError(_('xlsxwriter library is not installed.'))
+        if not self.date_from or not self.date_to:
+            raise ValidationError(_('Please select valid date range.'))
+        if self.date_from > self.date_to:
+            raise ValidationError(_('Date From cannot be greater than Date To.'))
 
         tree = self._collect_data()
         if not tree:
             raise ValidationError(_('No payment records found for the selected criteria.'))
 
-        file_content = self._generate_excel(tree)
+        output = io.BytesIO()
+        wb = xlsxwriter.Workbook(output, {'in_memory': True})
+        formats = self._build_excel_formats(wb)
+        self._write_sheet_to_workbook(wb, self.report_type.upper(), tree, formats)
+        wb.close()
+
         filename = 'Payment_Details_%s_%s.xlsx' % (
             self.date_from.strftime('%Y%m%d'),
             self.date_to.strftime('%Y%m%d'),
@@ -69,7 +112,7 @@ class PaymentDetailsExcelWizard(models.TransientModel):
         attachment = self.env['ir.attachment'].create({
             'name': filename,
             'type': 'binary',
-            'datas': base64.b64encode(file_content),
+            'datas': base64.b64encode(output.getvalue()),
             'mimetype': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         })
         return {
@@ -77,6 +120,23 @@ class PaymentDetailsExcelWizard(models.TransientModel):
             'url': '/web/content/%s?download=true' % attachment.id,
             'target': 'self',
         }
+
+    # ------------------------------------------------------------------
+    # DATE RANGE HELPER
+    # ------------------------------------------------------------------
+    def _compute_date_range_for_type(self, rtype):
+        today = fields.Date.today()
+        if rtype == 'ytd':
+            return date(today.year, 1, 1), today
+        elif rtype == 'mtd':
+            return date(today.year, today.month, 1), today
+        elif rtype == 'wtd':
+            monday = today - relativedelta(days=today.weekday())
+            return monday, today
+        elif rtype == 'yday':
+            yesterday = today - relativedelta(days=1)
+            return yesterday, yesterday
+        return self.date_from, self.date_to
 
     # ------------------------------------------------------------------
     # DATA COLLECTION
@@ -94,7 +154,6 @@ class PaymentDetailsExcelWizard(models.TransientModel):
             clinic = row.get('clinic_name') or 'Unassigned Clinic'
             tree.setdefault(region, {}).setdefault(am, {}).setdefault(clinic, []).append(row)
 
-        # Sort
         sorted_tree = {}
         for region in sorted(tree.keys()):
             sorted_tree[region] = {}
@@ -115,7 +174,6 @@ class PaymentDetailsExcelWizard(models.TransientModel):
             ('partner_type', '=', 'customer'),
             ('state', 'not in', ['draft', 'canceled', 'rejected']),
         ]
-        # date field
         date_field = 'payment_date' if 'payment_date' in self.env['account.payment']._fields else 'date'
         domain += [
             (date_field, '>=', self.date_from),
@@ -123,13 +181,16 @@ class PaymentDetailsExcelWizard(models.TransientModel):
         ]
         if self.payment_mode_filter != 'all':
             domain.append(('payment_mode', '=', self.payment_mode_filter))
+        if self.region_filter:
+            domain.append(('partner_id.clinic_id.region', '=', self.region_filter))
+        if self.clinic_ids:
+            domain.append(('partner_id.clinic_id', 'in', self.clinic_ids.ids))
         return self.env['account.payment'].search(domain)
 
     # ------------------------------------------------------------------
     # HELPERS
     # ------------------------------------------------------------------
     def _label(self, rec, field):
-        """Return selection label, or raw value for Char/M2O."""
         if field not in rec._fields:
             return ''
         raw = rec[field]
@@ -155,7 +216,6 @@ class PaymentDetailsExcelWizard(models.TransientModel):
         return default
 
     def _pick_clinic(self, pay):
-        """Reuse your existing helper if present."""
         if hasattr(pay, '_get_receipt_clinic'):
             return pay._get_receipt_clinic()
         return pay.partner_id.clinic_id if 'clinic_id' in pay.partner_id._fields else False
@@ -169,7 +229,6 @@ class PaymentDetailsExcelWizard(models.TransientModel):
         return ''
 
     def _get_related_sale_orders(self, pay):
-        """Sale orders from reconciled invoices → invoice lines → sale lines."""
         if not pay.reconciled_invoice_ids:
             return self.env['sale.order']
         return pay.reconciled_invoice_ids.mapped(
@@ -187,7 +246,6 @@ class PaymentDetailsExcelWizard(models.TransientModel):
     def _build_row(self, pay):
         partner = pay.partner_id
 
-        # ----- patient -----
         patient_id = partner.ref if partner and 'ref' in partner._fields else ''
         patient_name = partner.name if partner else ''
         patient_type = ''
@@ -207,7 +265,6 @@ class PaymentDetailsExcelWizard(models.TransientModel):
             patient_source = partner.patient_source_id.name
         source_category = self._safe(partner, 'source_category')
 
-        # ----- audiologist (via sale order) -----
         audiologist_name = ''
         sale_orders = self._get_related_sale_orders(pay)
         for so in sale_orders:
@@ -215,10 +272,8 @@ class PaymentDetailsExcelWizard(models.TransientModel):
                 audiologist_name = so.audiologist_id.name
                 break
 
-        # ----- receipt category -----
         receipt_category = self._pick_receipt_category(pay)
 
-        # ----- payment mode / sub mode / pay type -----
         mode = self._safe(pay, 'payment_mode')
         payment_mode_label = self._label(pay, 'payment_mode')
 
@@ -239,7 +294,6 @@ class PaymentDetailsExcelWizard(models.TransientModel):
         elif sm_pos == 'Pay_by_Link':
             pay_type = self._label(pay, 'pay_type_link')
 
-        # ----- clinic -----
         clinic = self._pick_clinic(pay)
         clinic_name = clinic.name if clinic else ''
         cost_centre = (self._safe(clinic, 'cost_centre') or clinic_name) if clinic else ''
@@ -259,7 +313,6 @@ class PaymentDetailsExcelWizard(models.TransientModel):
         if clinic and 'area_manager_id' in clinic._fields and clinic.area_manager_id:
             area_manager_name = clinic.area_manager_id.name
 
-        # ----- sales person -----
         sales_person = ''
         for so in sale_orders:
             if 'user_id' in so._fields and so.user_id:
@@ -268,14 +321,12 @@ class PaymentDetailsExcelWizard(models.TransientModel):
         if not sales_person and 'user_id' in pay._fields and pay.user_id:
             sales_person = pay.user_id.name
 
-        # ----- receipt date -----
         receipt_date = None
         for f in ('payment_date', 'date'):
             if f in pay._fields and pay[f]:
                 receipt_date = pay[f]
                 break
 
-        # ----- pending flags (new) -----
         is_cash = bool(getattr(pay, 'is_cash_payment', False))
         deposit_state = getattr(pay, 'cash_deposit_state', 'unreconciled')
 
@@ -308,38 +359,51 @@ class PaymentDetailsExcelWizard(models.TransientModel):
             'clinic_type': clinic_type,
             'invoice_number': self._get_invoice_numbers(pay),
             'area_manager_name': area_manager_name,
-            # new columns
             'pending_cash_amount': pending_cash,
             'pending_digital_amount': pending_digital,
         }
 
     # ------------------------------------------------------------------
-    # EXCEL GENERATION
+    # FORMAT BUILDER
     # ------------------------------------------------------------------
-    def _generate_excel(self, tree):
-        output = io.BytesIO()
-        wb = xlsxwriter.Workbook(output, {'in_memory': True})
-        ws = wb.add_worksheet('Payment Details')
+    def _build_excel_formats(self, wb):
+        return {
+            'title': wb.add_format({'bold': True, 'font_size': 14, 'align': 'center',
+                                    'valign': 'vcenter', 'bg_color': '#1F4E78',
+                                    'font_color': 'white', 'border': 1}),
+            'header': wb.add_format({'bold': True, 'bg_color': '#D9E1F2', 'border': 1,
+                                     'align': 'center', 'valign': 'vcenter', 'text_wrap': True}),
+            'cell': wb.add_format({'border': 1, 'valign': 'vcenter', 'text_wrap': True}),
+            'num': wb.add_format({'border': 1, 'num_format': '#,##0.00', 'valign': 'vcenter'}),
+            'date': wb.add_format({'border': 1, 'num_format': 'yyyy-mm-dd', 'valign': 'vcenter'}),
+            'clinic_hdr': wb.add_format({'bold': True, 'bg_color': '#FCE4D6', 'border': 1}),
+            'clinic_total': wb.add_format({'bold': True, 'bg_color': '#FFF2CC',
+                                           'border': 1, 'num_format': '#,##0.00'}),
+            'am_total': wb.add_format({'bold': True, 'bg_color': '#E2EFDA',
+                                       'border': 1, 'num_format': '#,##0.00'}),
+            'region_total': wb.add_format({'bold': True, 'bg_color': '#9BC2E6',
+                                           'border': 1, 'num_format': '#,##0.00'}),
+            'grand': wb.add_format({'bold': True, 'bg_color': '#1F4E78',
+                                    'font_color': 'white', 'border': 1,
+                                    'num_format': '#,##0.00'}),
+        }
 
-        fmt_title = wb.add_format({'bold': True, 'font_size': 14, 'align': 'center',
-                                   'valign': 'vcenter', 'bg_color': '#1F4E78',
-                                   'font_color': 'white', 'border': 1})
-        fmt_header = wb.add_format({'bold': True, 'bg_color': '#D9E1F2', 'border': 1,
-                                    'align': 'center', 'valign': 'vcenter', 'text_wrap': True})
-        fmt_cell = wb.add_format({'border': 1, 'valign': 'vcenter', 'text_wrap': True})
-        fmt_num = wb.add_format({'border': 1, 'num_format': '#,##0.00', 'valign': 'vcenter'})
-        fmt_date = wb.add_format({'border': 1, 'num_format': 'yyyy-mm-dd', 'valign': 'vcenter'})
+    # ------------------------------------------------------------------
+    # WRITE ONE SHEET TO WORKBOOK (REUSED)
+    # ------------------------------------------------------------------
+    def _write_sheet_to_workbook(self, wb, sheet_name, tree, formats):
+        ws = wb.add_worksheet(sheet_name)
 
-        fmt_clinic_hdr = wb.add_format({'bold': True, 'bg_color': '#FCE4D6', 'border': 1})
-        fmt_clinic_total = wb.add_format({'bold': True, 'bg_color': '#FFF2CC',
-                                          'border': 1, 'num_format': '#,##0.00'})
-        fmt_am_total = wb.add_format({'bold': True, 'bg_color': '#E2EFDA',
-                                      'border': 1, 'num_format': '#,##0.00'})
-        fmt_region_total = wb.add_format({'bold': True, 'bg_color': '#9BC2E6',
-                                          'border': 1, 'num_format': '#,##0.00'})
-        fmt_grand = wb.add_format({'bold': True, 'bg_color': '#1F4E78',
-                                   'font_color': 'white', 'border': 1,
-                                   'num_format': '#,##0.00'})
+        fmt_title = formats['title']
+        fmt_header = formats['header']
+        fmt_cell = formats['cell']
+        fmt_num = formats['num']
+        fmt_date = formats['date']
+        fmt_clinic_hdr = formats['clinic_hdr']
+        fmt_clinic_total = formats['clinic_total']
+        fmt_am_total = formats['am_total']
+        fmt_region_total = formats['region_total']
+        fmt_grand = formats['grand']
 
         columns = [
             ('Receipt Date',      12, 'receipt_date'),
@@ -350,7 +414,6 @@ class PaymentDetailsExcelWizard(models.TransientModel):
             ('Patient Source',    16, 'patient_source'),
             ('Source Category',   16, 'source_category'),
             ('Receipt Category',  18, 'receipt_category'),
-            
             ('Payment Mode',      12, 'payment_mode'),
             ('Sub Mode',          14, 'sub_mode'),
             ('Pay Type',          12, 'pay_type'),
@@ -361,7 +424,6 @@ class PaymentDetailsExcelWizard(models.TransientModel):
             ('Sales Person',      18, 'sales_person'),
             ('Type of Clinic',    14, 'clinic_type'),
             ('Invoice Number',    18, 'invoice_number'),
-            # new columns
             ('Amount',            14, 'amount'),
             ('Pending Cash at Clinic (Rs.)',                20, 'pending_cash_amount'),
             ('Digital Payments Pending Verification (Rs.)', 28, 'pending_digital_amount'),
@@ -371,7 +433,6 @@ class PaymentDetailsExcelWizard(models.TransientModel):
         ws.set_row(0, 24)
 
         last_col = len(columns) - 1
-        amount_col = next(c for c, (_h, _w, k) in enumerate(columns) if k == 'amount')
 
         ws.merge_range(0, 0, 0, last_col,
                        'Payment Details (%s to %s)' % (self.date_from, self.date_to),
@@ -448,5 +509,95 @@ class PaymentDetailsExcelWizard(models.TransientModel):
 
         _write_total('GRAND TOTAL', fmt_grand, grand_total, grand_pc, grand_pd)
 
+    # ------------------------------------------------------------------
+    # NEW: ALL REPORT TYPES IN ONE WORKBOOK + EMAIL (NO CUSTOM)
+    # ------------------------------------------------------------------
+    def action_generate_all_reports_and_email(self):
+        if not self:
+            today = fields.Date.today()
+            self = self.create({
+                'date_from': date(today.year, 1, 1),
+                'date_to': today,
+                'report_type': 'ytd',
+                'file_name': 'CDT_Journey_Report',
+            })
+        self.ensure_one()
+        if not xlsxwriter:
+            raise ValidationError(_('xlsxwriter library is not installed.'))
+
+        all_types = [
+            ('ytd', 'YTD'),
+            ('mtd', 'MTD'),
+            ('wtd', 'WTD'),
+            ('yday', 'YDAY'),
+        ]
+
+        output = io.BytesIO()
+        wb = xlsxwriter.Workbook(output, {'in_memory': True})
+        formats = self._build_excel_formats(wb)
+
+        original_from, original_to = self.date_from, self.date_to
+        sheets_written = 0
+
+        for rtype, sheet_name in all_types:
+            d_from, d_to = self._compute_date_range_for_type(rtype)
+            if not d_from or not d_to or d_from > d_to:
+                continue
+
+            self.date_from, self.date_to = d_from, d_to
+            tree = self._collect_data()
+            if not tree:
+                continue
+
+            self._write_sheet_to_workbook(wb, sheet_name, tree, formats)
+            sheets_written += 1
+
+        self.date_from, self.date_to = original_from, original_to
+
+        if not sheets_written:
+            raise ValidationError(_('No payment records found for any of the report periods.'))
+
         wb.close()
-        return output.getvalue()
+
+        file_data = output.getvalue()
+        today = fields.Date.today()
+        file_name = f"{self.file_name}_ALL_REPORTS_{today.strftime('%Y%m%d')}.xlsx"
+        file_data_base64 = base64.b64encode(file_data)
+
+        attachment = self.env['ir.attachment'].create({
+            'name': file_name,
+            'type': 'binary',
+            'datas': file_data_base64,
+            'mimetype': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'res_model': self._name,
+            'res_id': self.id,
+        })
+
+        self._send_report_email(attachment, file_name)
+
+        return {
+            'type': 'ir.actions.act_url',
+            'url': f'/web/content/{attachment.id}?download=true',
+            'target': 'new',
+        }
+
+    def _send_report_email(self, attachment, file_name):
+        emails = [
+            'head1@example.com',
+            'head2@example.com',
+            'manager@example.com',
+        ]
+        subject = f"Payment Details Report - {file_name}"
+        body = (
+            "<p>Hello,</p>"
+            "<p>Please find attached the consolidated Payment Details Report "
+            "containing all report types (YTD, MTD, WTD, Yesterday).</p>"
+            "<p>Regards,<br/>Odoo System</p>"
+        )
+        mail = self.env['mail.mail'].create({
+            'subject': subject,
+            'body_html': body,
+            'email_to': ','.join(emails),
+            'attachment_ids': [(4, attachment.id)],
+        })
+        mail.send()

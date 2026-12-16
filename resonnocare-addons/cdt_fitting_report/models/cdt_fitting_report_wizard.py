@@ -58,7 +58,7 @@ class CdtFittingReportWizard(models.TransientModel):
             self.date_to = False
 
     # ------------------------------------------------------------------ #
-    #  ENTRY POINT                                                       #
+    #  ENTRY POINT (EXISTING)                                            #
     # ------------------------------------------------------------------ #
     def generate_report(self):
         self.ensure_one()
@@ -72,6 +72,23 @@ class CdtFittingReportWizard(models.TransientModel):
         elif self.report_format == 'pdf':
             return self._generate_pdf_report()
         return False
+
+    # ------------------------------------------------------------------ #
+    #  DATE RANGE HELPER FOR ALL REPORT TYPES                            #
+    # ------------------------------------------------------------------ #
+    def _compute_date_range_for_type(self, rtype):
+        today = fields.Date.today()
+        if rtype == 'ytd':
+            return date(today.year, 1, 1), today
+        elif rtype == 'mtd':
+            return date(today.year, today.month, 1), today
+        elif rtype == 'wtd':
+            monday = today - relativedelta(days=today.weekday())
+            return monday, today
+        elif rtype == 'yday':
+            yesterday = today - relativedelta(days=1)
+            return yesterday, yesterday
+        return self.date_from, self.date_to
 
     # ------------------------------------------------------------------ #
     #  SHARED HELPERS                                                    #
@@ -155,7 +172,6 @@ class CdtFittingReportWizard(models.TransientModel):
         }
 
     def _negate_metrics(self, metrics):
-        """Return a copy of metrics with all numeric values negated."""
         return {
             'qty': -(metrics['qty'] or 0),
             'gross_mrp': -(metrics['gross_mrp'] or 0),
@@ -194,7 +210,6 @@ class CdtFittingReportWizard(models.TransientModel):
             is_fitting = (fitting_type and appt.appointment_type_id.id == fitting_type.id)
             is_cancel = (cancel_type and appt.appointment_type_id.id == cancel_type.id)
 
-            # ---- Sale order resolution ----
             if is_cancel:
                 sale_order = getattr(appt, 'return_order_id', False)
                 if not sale_order:
@@ -217,7 +232,6 @@ class CdtFittingReportWizard(models.TransientModel):
 
             if is_cancel:
                 for line in ha_lines:
-                    # Negate cancellation values so they subtract in totals
                     m = self._line_metrics(line)
                     bucket_cancel.append(self._negate_metrics(m))
             elif is_fitting and appt.status == 'completed':
@@ -235,8 +249,6 @@ class CdtFittingReportWizard(models.TransientModel):
                     for line in ha_lines:
                         bucket_pending.append(self._line_metrics(line))
 
-            # Prescription Details: if this is a cancel appointment, the
-            # prescription values are also negative so totals stay balanced.
             prescription_metrics = [self._line_metrics(l) for l in ha_lines]
             if is_cancel:
                 prescription_metrics = [self._negate_metrics(m)
@@ -277,65 +289,79 @@ class CdtFittingReportWizard(models.TransientModel):
         return ''
 
     # ------------------------------------------------------------------ #
-    #  EXCEL REPORT                                                      #
+    #  FORMAT BUILDER                                                    #
     # ------------------------------------------------------------------ #
-    def _generate_excel_report(self):
-        rows = self._get_all_appointments()
-        if not rows:
-            raise ValidationError(_('No data found for the selected criteria.'))
+    def _build_excel_formats(self, workbook):
+        return {
+            'header_top': workbook.add_format({
+                'bold': True, 'text_wrap': True, 'valign': 'vcenter',
+                'align': 'center', 'fg_color': '#4472C4',
+                'font_color': 'white', 'border': 1, 'font_size': 11
+            }),
+            'header_sub': workbook.add_format({
+                'bold': True, 'text_wrap': True, 'valign': 'vcenter',
+                'align': 'center', 'fg_color': '#D9E1F2', 'border': 1,
+                'font_size': 10
+            }),
+            'text': workbook.add_format({'border': 1, 'font_size': 10, 'text_wrap': True}),
+            'date': workbook.add_format({'border': 1, 'font_size': 10, 'num_format': 'dd-mmm-yyyy'}),
+            'number': workbook.add_format({'num_format': '#,##0', 'border': 1, 'font_size': 10}),
+            'currency': workbook.add_format({'num_format': '#,##0.00', 'border': 1, 'font_size': 10}),
+            'percent': workbook.add_format({'num_format': '0.00%', 'border': 1, 'font_size': 10}),
+            'title': workbook.add_format({
+                'bold': True, 'font_size': 14, 'align': 'center', 'valign': 'vcenter'
+            }),
+            'clinic_total': workbook.add_format({
+                'bold': True, 'bg_color': '#FFF2CC', 'border': 1,
+                'num_format': '#,##0.00', 'font_size': 10
+            }),
+            'asm_total': workbook.add_format({
+                'bold': True, 'bg_color': '#FFD966', 'border': 1,
+                'num_format': '#,##0.00', 'font_size': 11
+            }),
+            'region_total': workbook.add_format({
+                'bold': True, 'bg_color': '#ED7D31', 'font_color': 'white',
+                'border': 1, 'num_format': '#,##0.00', 'font_size': 11
+            }),
+            'grand_total': workbook.add_format({
+                'bold': True, 'bg_color': '#000000', 'font_color': 'white',
+                'border': 1, 'num_format': '#,##0.00', 'font_size': 12
+            }),
+            'clinic_hdr': workbook.add_format({
+                'bold': True, 'font_size': 10, 'bg_color': '#D9E1F2',
+                'border': 1, 'align': 'left'
+            }),
+            'asm_hdr': workbook.add_format({
+                'bold': True, 'font_size': 11, 'bg_color': '#8EA9DB',
+                'border': 1, 'align': 'left'
+            }),
+            'region_hdr': workbook.add_format({
+                'bold': True, 'font_size': 12, 'bg_color': '#4472C4',
+                'font_color': 'white', 'border': 1, 'align': 'left'
+            }),
+        }
 
-        output = io.BytesIO()
-        workbook = xlsxwriter.Workbook(output)
-        worksheet = workbook.add_worksheet(self.report_type.upper())
+    # ------------------------------------------------------------------ #
+    #  WRITE ONE SHEET TO WORKBOOK (REUSED BY BOTH)                      #
+    # ------------------------------------------------------------------ #
+    def _write_sheet_to_workbook(self, workbook, sheet_name, rows, formats):
+        worksheet = workbook.add_worksheet(sheet_name)
 
-        # ---------------- Formats ----------------
-        header_top = workbook.add_format({
-            'bold': True, 'text_wrap': True, 'valign': 'vcenter',
-            'align': 'center', 'fg_color': '#4472C4',
-            'font_color': 'white', 'border': 1, 'font_size': 11
-        })
-        header_sub = workbook.add_format({
-            'bold': True, 'text_wrap': True, 'valign': 'vcenter',
-            'align': 'center', 'fg_color': '#D9E1F2', 'border': 1,
-            'font_size': 10
-        })
-        text_format = workbook.add_format({'border': 1, 'font_size': 10, 'text_wrap': True})
-        date_format = workbook.add_format({'border': 1, 'font_size': 10, 'num_format': 'dd-mmm-yyyy'})
-        number_format = workbook.add_format({'num_format': '#,##0', 'border': 1, 'font_size': 10})
-        currency_format = workbook.add_format({'num_format': '#,##0.00', 'border': 1, 'font_size': 10})
-        percent_format = workbook.add_format({'num_format': '0.00%', 'border': 1, 'font_size': 10})
-        title_format = workbook.add_format({
-            'bold': True, 'font_size': 14, 'align': 'center', 'valign': 'vcenter'
-        })
-
-        clinic_total_fmt = workbook.add_format({
-            'bold': True, 'bg_color': '#FFF2CC', 'border': 1,
-            'num_format': '#,##0.00', 'font_size': 10
-        })
-        asm_total_fmt = workbook.add_format({
-            'bold': True, 'bg_color': '#FFD966', 'border': 1,
-            'num_format': '#,##0.00', 'font_size': 11
-        })
-        region_total_fmt = workbook.add_format({
-            'bold': True, 'bg_color': '#ED7D31', 'font_color': 'white',
-            'border': 1, 'num_format': '#,##0.00', 'font_size': 11
-        })
-        grand_total_fmt = workbook.add_format({
-            'bold': True, 'bg_color': '#000000', 'font_color': 'white',
-            'border': 1, 'num_format': '#,##0.00', 'font_size': 12
-        })
-        clinic_hdr_fmt = workbook.add_format({
-            'bold': True, 'font_size': 10, 'bg_color': '#D9E1F2',
-            'border': 1, 'align': 'left'
-        })
-        asm_hdr_fmt = workbook.add_format({
-            'bold': True, 'font_size': 11, 'bg_color': '#8EA9DB',
-            'border': 1, 'align': 'left'
-        })
-        region_hdr_fmt = workbook.add_format({
-            'bold': True, 'font_size': 12, 'bg_color': '#4472C4',
-            'font_color': 'white', 'border': 1, 'align': 'left'
-        })
+        header_top = formats['header_top']
+        header_sub = formats['header_sub']
+        text_format = formats['text']
+        date_format = formats['date']
+        number_format = formats['number']
+        currency_format = formats['currency']
+        percent_format = formats['percent']
+        title_format = formats['title']
+        clinic_total_fmt = formats['clinic_total']
+        asm_total_fmt = formats['asm_total']
+        region_total_fmt = formats['region_total']
+        grand_total_fmt = formats['grand_total']
+        clinic_hdr_fmt = formats['clinic_hdr']
+        asm_hdr_fmt = formats['asm_hdr']
+        region_hdr_fmt = formats['region_hdr']
 
         base_headers = [
             'Store Name', 'StoreCode', 'City', 'State',
@@ -355,7 +381,6 @@ class CdtFittingReportWizard(models.TransientModel):
 
         total_cols = len(base_headers) + len(metric_groups) * len(metric_headers)
 
-        # ---- Title ----
         title = (f'Fitting / Device Sale / Cancellation Report  '
                  f'{self.date_from:%d %b %Y} - {self.date_to:%d %b %Y}')
         if self.area_manager_id:
@@ -364,7 +389,6 @@ class CdtFittingReportWizard(models.TransientModel):
             title += f' - Region: {self.region}'
         worksheet.merge_range(0, 0, 0, total_cols - 1, title, title_format)
 
-        # ---- Header rows ----
         for c, h in enumerate(base_headers):
             worksheet.merge_range(1, c, 2, c, h, header_sub)
             worksheet.set_column(c, c, 18 if c != 12 else 35)
@@ -381,7 +405,6 @@ class CdtFittingReportWizard(models.TransientModel):
 
         row = 3
 
-        # ---- Helpers ----
         def write_data_row(r):
             nonlocal row
             clinic = r['clinic']
@@ -409,7 +432,6 @@ class CdtFittingReportWizard(models.TransientModel):
             col_i = len(base_headers)
             for _g, key in metric_groups:
                 m = r[key]
-                # Values for cancel rows are already negated in the data
                 worksheet.write(row, col_i, m['qty'] or 0, number_format)
                 worksheet.write(row, col_i + 1, m['gross_mrp'] or 0, currency_format)
                 worksheet.write(row, col_i + 2,
@@ -442,7 +464,6 @@ class CdtFittingReportWizard(models.TransientModel):
             worksheet.merge_range(row, 0, row, total_cols - 1, label, fmt)
             row += 1
 
-        # ---- Detail: region -> asm -> clinic ----
         grouped = {}
         for r in rows:
             clinic = r['clinic']
@@ -486,9 +507,9 @@ class CdtFittingReportWizard(models.TransientModel):
         write_total_row('GRAND TOTAL', rows, grand_total_fmt)
 
         # -------------------------------------------------------------- #
-        #  SUMMARY TABLE (Region / ASM / India Total)                    #
+        #  SUMMARY TABLE                                                  #
         # -------------------------------------------------------------- #
-        row += 2  # spacer
+        row += 2
 
         sum_metric_groups = [
             ('Opening Pending Fitting', 'opening_pending'),
@@ -565,9 +586,23 @@ class CdtFittingReportWizard(models.TransientModel):
         write_summary_total(1, india_rows, grand_total_fmt,
                             region_label='INDIA TOTAL')
 
+    # ------------------------------------------------------------------ #
+    #  EXISTING SINGLE REPORT GENERATION                                 #
+    # ------------------------------------------------------------------ #
+    def _generate_excel_report(self):
+        rows = self._get_all_appointments()
+        if not rows:
+            raise ValidationError(_('No data found for the selected criteria.'))
+
+        output = io.BytesIO()
+        workbook = xlsxwriter.Workbook(output)
+        formats = self._build_excel_formats(workbook)
+
+        self._write_sheet_to_workbook(
+            workbook, self.report_type.upper(), rows, formats
+        )
         workbook.close()
 
-        # ---------------- Save attachment ----------------
         file_data = output.getvalue()
         file_name = (f"{self.file_name}_{self.report_type}_"
                      f"{self.date_from:%Y%m%d}_{self.date_to:%Y%m%d}.xlsx")
@@ -585,6 +620,99 @@ class CdtFittingReportWizard(models.TransientModel):
             'url': f'/web/content/{attachment.id}?download=true',
             'target': 'new',
         }
+
+    # ------------------------------------------------------------------ #
+    #  NEW: ALL REPORT TYPES IN ONE WORKBOOK + EMAIL (NO CUSTOM)         #
+    # ------------------------------------------------------------------ #
+    def action_generate_all_reports_and_email(self):
+        if not self:
+            today = fields.Date.today()
+            self = self.create({
+                'date_from': date(today.year, 1, 1),
+                'date_to': today,
+                'report_type': 'ytd',
+                'file_name': 'CDT_Journey_Report',
+            })
+        self.ensure_one()
+
+        all_types = [
+            ('ytd', 'YTD'),
+            ('mtd', 'MTD'),
+            ('wtd', 'WTD'),
+            ('yday', 'YDAY'),
+        ]
+
+        output = io.BytesIO()
+        workbook = xlsxwriter.Workbook(output)
+        formats = self._build_excel_formats(workbook)
+
+        original_from, original_to = self.date_from, self.date_to
+        sheets_written = 0
+
+        for rtype, sheet_name in all_types:
+            d_from, d_to = self._compute_date_range_for_type(rtype)
+            if not d_from or not d_to or d_from > d_to:
+                continue
+
+            self.date_from, self.date_to = d_from, d_to
+            rows = self._get_all_appointments()
+
+            if not rows:
+                # Write an empty sheet or skip? We skip so we don't crash on no data
+                continue
+
+            self._write_sheet_to_workbook(workbook, sheet_name, rows, formats)
+            sheets_written += 1
+
+        self.date_from, self.date_to = original_from, original_to
+
+        if not sheets_written:
+            raise ValidationError(_('No data found for any of the report periods.'))
+
+        workbook.close()
+
+        file_data = output.getvalue()
+        today = fields.Date.today()
+        file_name = f"{self.file_name}_ALL_REPORTS_{today.strftime('%Y%m%d')}.xlsx"
+        file_data_base64 = base64.b64encode(file_data)
+
+        attachment = self.env['ir.attachment'].create({
+            'name': file_name,
+            'type': 'binary',
+            'datas': file_data_base64,
+            'mimetype': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'res_model': self._name,
+            'res_id': self.id,
+        })
+
+        self._send_report_email(attachment, file_name)
+
+        return {
+            'type': 'ir.actions.act_url',
+            'url': f'/web/content/{attachment.id}?download=true',
+            'target': 'new',
+        }
+
+    def _send_report_email(self, attachment, file_name):
+        emails = [
+            'head1@example.com',
+            'head2@example.com',
+            'manager@example.com',
+        ]
+        subject = f"CDT Fitting Report - {file_name}"
+        body = (
+            "<p>Hello,</p>"
+            "<p>Please find attached the consolidated Fitting Report "
+            "containing all report types (YTD, MTD, WTD, Yesterday).</p>"
+            "<p>Regards,<br/>Odoo System</p>"
+        )
+        mail = self.env['mail.mail'].create({
+            'subject': subject,
+            'body_html': body,
+            'email_to': ','.join(emails),
+            'attachment_ids': [(4, attachment.id)],
+        })
+        mail.send()
 
     # ------------------------------------------------------------------ #
     #  PDF (placeholder)                                                 #
