@@ -46,6 +46,11 @@
                         <button string="Cancel"
                                 class="btn-secondary"
                                 special="cancel"/>
+
+                        <button name="action_generate_all_reports_and_email"
+                                string="Generate All &amp; Email"
+                                type="object"
+                                class="btn-secondary"/>        
                     </footer>
                 </form>
             </field>

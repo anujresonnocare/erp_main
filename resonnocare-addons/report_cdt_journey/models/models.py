@@ -742,6 +742,305 @@ class CdtJourneyReportWizard(models.TransientModel):
 
         return m
 
+
+    
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+    # =====================================================================
+    # DATE RANGE HELPER FOR ALL REPORT TYPES
+    # =====================================================================
+    def _compute_date_range_for_type(self, rtype, custom_from=None, custom_to=None):
+        today = fields.Date.today()
+        if rtype == 'ytd':
+            # Financial year (April 1)
+            if today.month >= 4:
+                d_from = date(today.year, 4, 1)
+            else:
+                d_from = date(today.year - 1, 4, 1)
+            return d_from, today
+        elif rtype == 'mtd':
+            return date(today.year, today.month, 1), today
+        elif rtype == 'wtd':
+            monday = today - timedelta(days=today.weekday())
+            return monday, today
+        elif rtype == 'yday':
+            yesterday = today - timedelta(days=1)
+            return yesterday, yesterday
+        else:  # custom
+            return custom_from, custom_to
+
+    # =====================================================================
+    # GENERATE ALL REPORT TYPES IN ONE WORKBOOK + EMAIL
+    # =====================================================================
+    def action_generate_all_reports_and_email(self):
+        """Generate all 5 report types in one workbook, then email the file."""
+        self.ensure_one()
+
+        all_types = [
+            ('ytd', 'YTD'),
+            ('mtd', 'MTD'),
+            ('wtd', 'WTD'),
+            ('yday', 'YDAY'),
+            ('custom', 'CUSTOM'),
+        ]
+
+        clinics = self._get_clinics()
+        if not clinics:
+            raise ValidationError(_('No clinics found.'))
+
+        hierarchy = self._get_source_hierarchy()
+        source_map, all_keys = self._build_source_map(hierarchy)
+        if not all_keys:
+            raise ValidationError(
+                _('No custom source children found. Please configure Source Hierarchy.')
+            )
+
+        output = io.BytesIO()
+        workbook = xlsxwriter.Workbook(output, {'in_memory': True})
+
+        # Build formats once (same as original)
+        formats = self._build_excel_formats(workbook)
+
+        for rtype, sheet_name in all_types:
+            d_from, d_to = self._compute_date_range_for_type(
+                rtype,
+                custom_from=self.date_from if rtype == 'custom' else None,
+                custom_to=self.date_to if rtype == 'custom' else None,
+            )
+            if rtype == 'custom' and (not d_from or not d_to):
+                continue
+            if not d_from or not d_to or d_from > d_to:
+                continue
+
+            # Temporarily set dates on the wizard for the existing helpers
+            original_from, original_to = self.date_from, self.date_to
+            self.date_from, self.date_to = d_from, d_to
+
+            self._write_sheet_to_workbook(
+                workbook, sheet_name, clinics, hierarchy,
+                source_map, all_keys, formats, rtype
+            )
+
+            self.date_from, self.date_to = original_from, original_to
+
+        workbook.close()
+        file_data = output.getvalue()
+        today = fields.Date.today()
+        file_name = f"{self.file_name}_ALL_REPORTS_{today.strftime('%Y%m%d')}.xlsx"
+        file_data_base64 = base64.b64encode(file_data)
+
+        attachment = self.env['ir.attachment'].create({
+            'name': file_name,
+            'type': 'binary',
+            'datas': file_data_base64,
+            'mimetype': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'res_model': 'cdt.journey.report.wizard',
+            'res_id': self.id,
+        })
+
+        # Send email to heads
+        self._send_report_email(attachment, file_name)
+
+        return {
+            'type': 'ir.actions.act_url',
+            'url': f'/web/content/{attachment.id}?download=true',
+            'target': 'new',
+        }
+
+    # =====================================================================
+    # EMAIL TO HEADS (HARDCODED)
+    # =====================================================================
+    def _send_report_email(self, attachment, file_name):
+        emails = [
+            'head1@example.com',
+            'head2@example.com',
+            'manager@example.com',
+        ]
+        subject = f"CDT Journey Report - {file_name}"
+        body = (
+            "<p>Hello,</p>"
+            "<p>Please find attached the consolidated CDT Journey Report "
+            "containing all report types (YTD, MTD, WTD, Yesterday, Custom).</p>"
+            "<p>Regards,<br/>Odoo System</p>"
+        )
+        mail = self.env['mail.mail'].create({
+            'subject': subject,
+            'body_html': body,
+            'email_to': ','.join(emails),
+            'attachment_ids': [(4, attachment.id)],
+        })
+        mail.send()
+
+    # =====================================================================
+    # FORMAT BUILDER (reusable across sheets)
+    # =====================================================================
+    def _build_excel_formats(self, workbook):
+        parent_header_format = workbook.add_format({
+            'bold': True, 'text_wrap': True, 'valign': 'vcenter', 'align': 'center',
+            'fg_color': '#1F4E78', 'font_color': 'white', 'border': 1, 'font_size': 10
+        })
+        child_header_format = workbook.add_format({
+            'bold': True, 'text_wrap': True, 'valign': 'vcenter', 'align': 'center',
+            'fg_color': '#D9E1F2', 'border': 1, 'font_size': 9
+        })
+        overall_header_format = workbook.add_format({
+            'bold': True, 'text_wrap': True, 'valign': 'vcenter', 'align': 'center',
+            'fg_color': '#FFD966', 'border': 1, 'font_size': 9
+        })
+        base_header_format = workbook.add_format({
+            'bold': True, 'text_wrap': True, 'valign': 'vcenter', 'align': 'center',
+            'fg_color': '#4472C4', 'font_color': 'white', 'border': 1, 'font_size': 9
+        })
+        cancel_header_format = workbook.add_format({
+            'bold': True, 'text_wrap': True, 'valign': 'vcenter', 'align': 'center',
+            'fg_color': '#C00000', 'font_color': 'white', 'border': 1, 'font_size': 9
+        })
+        text_format = workbook.add_format({
+            'border': 1, 'font_size': 9, 'text_wrap': True, 'valign': 'vcenter'
+        })
+        text_left_format = workbook.add_format({
+            'border': 1, 'font_size': 9, 'text_wrap': True, 'valign': 'vcenter', 'align': 'left'
+        })
+        number_format = workbook.add_format({
+            'num_format': '#,##0', 'border': 1, 'font_size': 9,
+            'align': 'center', 'valign': 'vcenter'
+        })
+        currency_format = workbook.add_format({
+            'num_format': '#,##0', 'border': 1, 'font_size': 9,
+            'align': 'right', 'valign': 'vcenter'
+        })
+        percent_format = workbook.add_format({
+            'num_format': '0.00"%"', 'border': 1, 'font_size': 9,
+            'align': 'center', 'valign': 'vcenter'
+        })
+        am_header_format = workbook.add_format({
+            'bold': True, 'text_wrap': True, 'valign': 'vcenter', 'align': 'left',
+            'fg_color': '#FFE699', 'border': 1, 'font_size': 10
+        })
+        total_format = workbook.add_format({
+            'bold': True, 'border': 1, 'font_size': 9, 'align': 'center',
+            'valign': 'vcenter', 'fg_color': '#E2EFDA'
+        })
+        total_left_format = workbook.add_format({
+            'bold': True, 'border': 1, 'font_size': 9, 'align': 'left',
+            'valign': 'vcenter', 'fg_color': '#E2EFDA'
+        })
+        total_number_format = workbook.add_format({
+            'bold': True, 'num_format': '#,##0', 'border': 1, 'font_size': 9,
+            'align': 'center', 'valign': 'vcenter', 'fg_color': '#E2EFDA'
+        })
+        total_currency_format = workbook.add_format({
+            'bold': True, 'num_format': '#,##0', 'border': 1, 'font_size': 9,
+            'align': 'right', 'valign': 'vcenter', 'fg_color': '#E2EFDA'
+        })
+        total_percent_format = workbook.add_format({
+            'bold': True, 'num_format': '0.00"%"', 'border': 1, 'font_size': 9,
+            'align': 'center', 'valign': 'vcenter', 'fg_color': '#E2EFDA'
+        })
+        region_total_format = workbook.add_format({
+            'bold': True, 'border': 1, 'font_size': 9, 'align': 'center',
+            'valign': 'vcenter', 'fg_color': '#DAEEF3'
+        })
+        region_total_left_format = workbook.add_format({
+            'bold': True, 'border': 1, 'font_size': 9, 'align': 'left',
+            'valign': 'vcenter', 'fg_color': '#DAEEF3'
+        })
+        region_total_number_format = workbook.add_format({
+            'bold': True, 'num_format': '#,##0', 'border': 1, 'font_size': 9,
+            'align': 'center', 'valign': 'vcenter', 'fg_color': '#DAEEF3'
+        })
+        region_total_currency_format = workbook.add_format({
+            'bold': True, 'num_format': '#,##0', 'border': 1, 'font_size': 9,
+            'align': 'right', 'valign': 'vcenter', 'fg_color': '#DAEEF3'
+        })
+        region_total_percent_format = workbook.add_format({
+            'bold': True, 'num_format': '0.00"%"', 'border': 1, 'font_size': 9,
+            'align': 'center', 'valign': 'vcenter', 'fg_color': '#DAEEF3'
+        })
+        india_total_format = workbook.add_format({
+            'bold': True, 'border': 1, 'font_size': 9, 'align': 'center',
+            'valign': 'vcenter', 'fg_color': '#FFC7CE'
+        })
+        india_total_left_format = workbook.add_format({
+            'bold': True, 'border': 1, 'font_size': 9, 'align': 'left',
+            'valign': 'vcenter', 'fg_color': '#FFC7CE'
+        })
+        india_total_number_format = workbook.add_format({
+            'bold': True, 'num_format': '#,##0', 'border': 1, 'font_size': 9,
+            'align': 'center', 'valign': 'vcenter', 'fg_color': '#FFC7CE'
+        })
+        india_total_currency_format = workbook.add_format({
+            'bold': True, 'num_format': '#,##0', 'border': 1, 'font_size': 9,
+            'align': 'right', 'valign': 'vcenter', 'fg_color': '#FFC7CE'
+        })
+        india_total_percent_format = workbook.add_format({
+            'bold': True, 'num_format': '0.00"%"', 'border': 1, 'font_size': 9,
+            'align': 'center', 'valign': 'vcenter', 'fg_color': '#FFC7CE'
+        })
+        date_format = workbook.add_format({
+            'border': 1, 'font_size': 9, 'num_format': 'dd-mmm-yyyy',
+            'align': 'center', 'valign': 'vcenter'
+        })
+
+        return {
+            'parent_header': parent_header_format,
+            'child_header': child_header_format,
+            'overall_header': overall_header_format,
+            'base_header': base_header_format,
+            'cancel_header': cancel_header_format,
+            'text': text_format,
+            'text_left': text_left_format,
+            'number': number_format,
+            'currency': currency_format,
+            'percent': percent_format,
+            'am_header': am_header_format,
+            'date': date_format,
+            'total': {
+                'number': total_number_format,
+                'currency': total_currency_format,
+                'percent': total_percent_format,
+                'text': total_format,
+                'text_left': total_left_format,
+            },
+            'region': {
+                'number': region_total_number_format,
+                'currency': region_total_currency_format,
+                'percent': region_total_percent_format,
+                'text': region_total_format,
+                'text_left': region_total_left_format,
+            },
+            'india': {
+                'number': india_total_number_format,
+                'currency': india_total_currency_format,
+                'percent': india_total_percent_format,
+                'text': india_total_format,
+                'text_left': india_total_left_format,
+            },
+        }
+    
+
+
+
+
+
+
+
+
+
     # =====================================================================
     # EXCEL GENERATION
     # =====================================================================
