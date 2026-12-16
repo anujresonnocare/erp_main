@@ -77,7 +77,6 @@ class CdtFittingReportWizard(models.TransientModel):
     #  SHARED HELPERS                                                    #
     # ------------------------------------------------------------------ #
     def _common_domain(self):
-        """Common clinic / region / AM filters for appointment search."""
         domain = []
         if self.area_manager_id:
             domain.append(('clinic_id.area_manager_id', '=', self.area_manager_id.id))
@@ -127,8 +126,6 @@ class CdtFittingReportWizard(models.TransientModel):
     #  BUCKET CALCULATION FOR A SINGLE SALE ORDER LINE                   #
     # ------------------------------------------------------------------ #
     def _line_metrics(self, line):
-        """Return dict of qty / gross_mrp / discount_pct / discount_amt / sale
-        for a single sale-order line."""
         list_price = line.product_id.lst_price or line.price_unit
         is_binaural = self._is_binaural(line)
 
@@ -149,20 +146,22 @@ class CdtFittingReportWizard(models.TransientModel):
         }
 
     def _sum_metrics(self, metrics_list):
-        """Aggregate a list of metric dicts."""
         return {
             'qty': sum(m['qty'] or 0 for m in metrics_list),
             'gross_mrp': sum(m['gross_mrp'] or 0 for m in metrics_list),
-            'discount_pct': 0.0,  # blended % is misleading; leave blank
+            'discount_pct': 0.0,
             'discount_amt': sum(m['discount_amt'] or 0 for m in metrics_list),
             'sale': sum(m['sale'] or 0 for m in metrics_list),
         }
+
+    def _empty_metrics(self):
+        return {'qty': 0.0, 'gross_mrp': 0.0, 'discount_pct': 0.0,
+                'discount_amt': 0.0, 'sale': 0.0}
 
     # ------------------------------------------------------------------ #
     #  APPOINTMENT COLLECTION                                            #
     # ------------------------------------------------------------------ #
     def _get_all_appointments(self):
-        """Collect every relevant appointment with its bucket classification."""
         fitting_type = self.env['resonnocare.appointment.type'].search(
             [('name', 'ilike', 'fitting')], limit=1
         )
@@ -170,7 +169,6 @@ class CdtFittingReportWizard(models.TransientModel):
             [('name', 'ilike', 'Order Cancel')], limit=1
         )
 
-        # All appointments in date range, with clinic filter
         domain = [
             ('appointment_date', '>=', self.date_from),
             ('appointment_date', '<=', self.date_to),
@@ -185,38 +183,27 @@ class CdtFittingReportWizard(models.TransientModel):
             if not sale_order:
                 continue
 
-            # ---- Classify appointment ----
-            is_fitting = (fitting_type and appt.appointment_type_id.id == fitting_type.id)
-            is_cancel = (cancel_type and appt.appointment_type_id.id == cancel_type.id)
-
-            # Cancelled appointments (no_show / cancelled) are excluded entirely
             if appt.status in ('no_show', 'cancelled'):
                 continue
 
-            # Determine bucket
-            bucket_cancel = []
-            bucket_fitting = []
-            bucket_pending = []
-            bucket_opening_pending = []
+            is_fitting = (fitting_type and appt.appointment_type_id.id == fitting_type.id)
+            is_cancel = (cancel_type and appt.appointment_type_id.id == cancel_type.id)
 
             ha_lines = [l for l in sale_order.order_line if self._is_ha_product(l)]
             if not ha_lines:
                 continue
 
+            bucket_cancel = []
+            bucket_fitting = []
+            bucket_pending = []
+
             if is_cancel:
-                # Order Cancel -> Cancellation Details
                 for line in ha_lines:
                     bucket_cancel.append(self._line_metrics(line))
             elif is_fitting and appt.status == 'completed':
-                # Completed Fitting -> Fitting Details
                 for line in ha_lines:
                     bucket_fitting.append(self._line_metrics(line))
             else:
-                # Non-fitting completed appointment
-                # If it has a completed fitting child -> it's a Device Sale
-                # that already got fitted; treat as Pending Fitting? No:
-                # per spec, Device Sale appointments that are still pending
-                # fitting go to Pending Fitting Details.
                 has_completed_fitting = False
                 if appt.fitting_appointment_ids:
                     has_completed_fitting = bool(
@@ -224,26 +211,10 @@ class CdtFittingReportWizard(models.TransientModel):
                             lambda f: f.status == 'completed'
                         )
                     )
-
-                if has_completed_fitting:
-                    # Already fitted via child -> skip from pending buckets
-                    # (its Fitting child will carry the Fitting Details)
-                    pass
-                elif appt.scm_order_id:
-                    # Fitting Pending -> Pending Fitting Details
-                    for line in ha_lines:
-                        bucket_pending.append(self._line_metrics(line))
-                    # Also appears in Opening Pending Fitting if it's still open
-                    for line in ha_lines:
-                        bucket_opening_pending.append(self._line_metrics(line))
-                else:
-                    # Completed device sale with no SCM and no fitting child
-                    # Treat as Pending Fitting Details (still needs fitting)
+                if not has_completed_fitting:
                     for line in ha_lines:
                         bucket_pending.append(self._line_metrics(line))
 
-            # Prescription Details always gets every HA line on every
-            # included appointment
             prescription_metrics = [self._line_metrics(l) for l in ha_lines]
 
             result.append({
@@ -260,10 +231,9 @@ class CdtFittingReportWizard(models.TransientModel):
                 'cancellation': self._sum_metrics(bucket_cancel),
                 'fitting': self._sum_metrics(bucket_fitting),
                 'pending_fitting': self._sum_metrics(bucket_pending),
-                'opening_pending': self._sum_metrics(bucket_opening_pending),
+                'opening_pending': self._empty_metrics(),  # always 0
             })
 
-        # Sort by region -> ASM -> clinic -> date
         result.sort(key=lambda r: (
             (r['clinic'].region if r['clinic'] else '') or '',
             (r['clinic'].area_manager_id.name
@@ -274,7 +244,6 @@ class CdtFittingReportWizard(models.TransientModel):
         return result
 
     def _get_patient_source(self, appt):
-        """Best-effort patient source / referral field."""
         for fname in ('patient_source', 'source', 'referral_source'):
             if hasattr(appt.patient_id, fname):
                 val = getattr(appt.patient_id, fname)
@@ -313,19 +282,42 @@ class CdtFittingReportWizard(models.TransientModel):
         title_format = workbook.add_format({
             'bold': True, 'font_size': 14, 'align': 'center', 'valign': 'vcenter'
         })
-        total_format = workbook.add_format({
+
+        clinic_total_fmt = workbook.add_format({
             'bold': True, 'bg_color': '#FFF2CC', 'border': 1,
             'num_format': '#,##0.00', 'font_size': 10
         })
+        asm_total_fmt = workbook.add_format({
+            'bold': True, 'bg_color': '#FFD966', 'border': 1,
+            'num_format': '#,##0.00', 'font_size': 11
+        })
+        region_total_fmt = workbook.add_format({
+            'bold': True, 'bg_color': '#ED7D31', 'font_color': 'white',
+            'border': 1, 'num_format': '#,##0.00', 'font_size': 11
+        })
+        grand_total_fmt = workbook.add_format({
+            'bold': True, 'bg_color': '#000000', 'font_color': 'white',
+            'border': 1, 'num_format': '#,##0.00', 'font_size': 12
+        })
+        clinic_hdr_fmt = workbook.add_format({
+            'bold': True, 'font_size': 10, 'bg_color': '#D9E1F2',
+            'border': 1, 'align': 'left'
+        })
+        asm_hdr_fmt = workbook.add_format({
+            'bold': True, 'font_size': 11, 'bg_color': '#8EA9DB',
+            'border': 1, 'align': 'left'
+        })
+        region_hdr_fmt = workbook.add_format({
+            'bold': True, 'font_size': 12, 'bg_color': '#4472C4',
+            'font_color': 'white', 'border': 1, 'align': 'left'
+        })
 
-        # Base columns (13)
         base_headers = [
             'Store Name', 'StoreCode', 'City', 'State',
             'Area Business Manager', 'Cluster', 'Region',
             'Date', 'Audiologist', 'Patient Code', 'Patient Name',
             'Patient Source', 'Description Of Item',
         ]
-        # 5 metric groups × 5 sub-columns
         metric_groups = [
             ('Opening Pending Fitting', 'opening_pending'),
             ('Prescription Details', 'prescription'),
@@ -336,8 +328,9 @@ class CdtFittingReportWizard(models.TransientModel):
         metric_headers = ['Qty', 'Gross MRP (Rs.)', 'Discount (%)',
                           'Discount Amt (Rs.)', 'Gross Sale (Rs.)']
 
-        # ---- Header row 1 (merged group titles) ----
         total_cols = len(base_headers) + len(metric_groups) * len(metric_headers)
+
+        # ---- Title ----
         title = (f'Fitting / Device Sale / Cancellation Report  '
                  f'{self.date_from:%d %b %Y} - {self.date_to:%d %b %Y}')
         if self.area_manager_id:
@@ -346,6 +339,7 @@ class CdtFittingReportWizard(models.TransientModel):
             title += f' - Region: {self.region}'
         worksheet.merge_range(0, 0, 0, total_cols - 1, title, title_format)
 
+        # ---- Header rows ----
         for c, h in enumerate(base_headers):
             worksheet.merge_range(1, c, 2, c, h, header_sub)
             worksheet.set_column(c, c, 18 if c != 12 else 35)
@@ -356,15 +350,20 @@ class CdtFittingReportWizard(models.TransientModel):
                                   group_title, header_top)
             for i, mh in enumerate(metric_headers):
                 worksheet.write(2, col + i, mh, header_sub)
-                width = 10 if mh == 'Qty' else (
-                    9 if 'Discount (%)' == mh else 15)
-                worksheet.set_column(col + i, col + i, width)
+                if mh == 'Qty':
+                    w = 10
+                elif mh == 'Discount (%)':
+                    w = 10
+                else:
+                    w = 15
+                worksheet.set_column(col + i, col + i, w)
             col += len(metric_headers)
 
         row = 3
 
-        # ---- Data rows ----
-        for r in rows:
+        # ---- Helpers ----
+        def write_data_row(r):
+            nonlocal row
             clinic = r['clinic']
             values = [
                 clinic.name if clinic else '',
@@ -387,37 +386,87 @@ class CdtFittingReportWizard(models.TransientModel):
                 else:
                     worksheet.write(row, c, v if v is not None else '', text_format)
 
-            col = len(base_headers)
-            for _group_title, key in metric_groups:
+            col_i = len(base_headers)
+            for _g, key in metric_groups:
                 m = r[key]
-                # Qty
-                worksheet.write(row, col, m['qty'] or 0, number_format)
-                # Gross MRP
-                worksheet.write(row, col + 1, m['gross_mrp'] or 0, currency_format)
-                # Discount %
-                worksheet.write(row, col + 2, (m['discount_pct'] / 100) if m['discount_pct'] else 0, percent_format)
-                # Discount Amt
-                worksheet.write(row, col + 3, m['discount_amt'] or 0, currency_format)
-                # Gross Sale
-                worksheet.write(row, col + 4, m['sale'] or 0, currency_format)
-                col += len(metric_headers)
-
+                worksheet.write(row, col_i, m['qty'] or 0, number_format)
+                worksheet.write(row, col_i + 1, m['gross_mrp'] or 0, currency_format)
+                worksheet.write(row, col_i + 2,
+                                (m['discount_pct'] / 100) if m['discount_pct'] else 0,
+                                percent_format)
+                worksheet.write(row, col_i + 3, m['discount_amt'] or 0, currency_format)
+                worksheet.write(row, col_i + 4, m['sale'] or 0, currency_format)
+                col_i += len(metric_headers)
             row += 1
 
-        # ---- Grand totals row ----
-        worksheet.merge_range(row, 0, row, 12, 'GRAND TOTAL', total_format)
-        col = len(base_headers)
-        for _group_title, key in metric_groups:
-            qty = sum(r[key]['qty'] or 0 for r in rows)
-            gross = sum(r[key]['gross_mrp'] or 0 for r in rows)
-            disc = sum(r[key]['discount_amt'] or 0 for r in rows)
-            sale = sum(r[key]['sale'] or 0 for r in rows)
-            worksheet.write(row, col, qty, total_format)
-            worksheet.write(row, col + 1, gross, total_format)
-            worksheet.write(row, col + 2, '', total_format)
-            worksheet.write(row, col + 3, disc, total_format)
-            worksheet.write(row, col + 4, sale, total_format)
-            col += len(metric_headers)
+        def write_total_row(label, entries, fmt):
+            nonlocal row
+            worksheet.merge_range(row, 0, row, 12, label, fmt)
+            col_i = len(base_headers)
+            for _g, key in metric_groups:
+                qty = sum(e[key]['qty'] or 0 for e in entries)
+                gross = sum(e[key]['gross_mrp'] or 0 for e in entries)
+                disc = sum(e[key]['discount_amt'] or 0 for e in entries)
+                sale = sum(e[key]['sale'] or 0 for e in entries)
+                worksheet.write(row, col_i, qty, fmt)
+                worksheet.write(row, col_i + 1, gross, fmt)
+                worksheet.write(row, col_i + 2, '', fmt)
+                worksheet.write(row, col_i + 3, disc, fmt)
+                worksheet.write(row, col_i + 4, sale, fmt)
+                col_i += len(metric_headers)
+            row += 1
+
+        def write_section_hdr(label, fmt):
+            nonlocal row
+            worksheet.merge_range(row, 0, row, total_cols - 1, label, fmt)
+            row += 1
+
+        # ---- Grouped output: region -> asm -> clinic ----
+        # Re-group rows by region -> asm -> clinic
+        grouped = {}
+        for r in rows:
+            clinic = r['clinic']
+            region = (clinic.region if clinic and clinic.region else 'Unassigned Region')
+            asm = (clinic.area_manager_id.name
+                   if clinic and clinic.area_manager_id else 'Unassigned ASM')
+            key_clinic = clinic.id if clinic else 0
+            grouped.setdefault(region, {})
+            grouped[region].setdefault(asm, {})
+            grouped[region][asm].setdefault(key_clinic, {'clinic': clinic, 'rows': []})
+            grouped[region][asm][key_clinic]['rows'].append(r)
+
+        for region_name in sorted(grouped.keys()):
+            region_rows = []
+            write_section_hdr(f'REGION : {region_name}', region_hdr_fmt)
+
+            for asm in sorted(grouped[region_name].keys()):
+                asm_rows = []
+                write_section_hdr(f'AREA BUSINESS MANAGER : {asm}', asm_hdr_fmt)
+
+                clinics = grouped[region_name][asm]
+                for clinic_key, cdata in sorted(
+                        clinics.items(),
+                        key=lambda kv: (kv[1]['clinic'].name if kv[1]['clinic'] else '')):
+                    clinic = cdata['clinic']
+                    crows = cdata['rows']
+                    clinic_name = clinic.name if clinic else 'No Clinic'
+
+                    write_section_hdr(f'CLINIC : {clinic_name}', clinic_hdr_fmt)
+
+                    for r in crows:
+                        write_data_row(r)
+
+                    write_total_row(f'CLINIC TOTAL - {clinic_name}', crows, clinic_total_fmt)
+
+                    asm_rows.extend(crows)
+                    region_rows.extend(crows)
+
+                write_total_row(f'ASM TOTAL - {asm}', asm_rows, asm_total_fmt)
+
+            write_total_row(f'REGION TOTAL - {region_name}', region_rows, region_total_fmt)
+
+        # ---- Grand total ----
+        write_total_row('GRAND TOTAL', rows, grand_total_fmt)
 
         workbook.close()
 
