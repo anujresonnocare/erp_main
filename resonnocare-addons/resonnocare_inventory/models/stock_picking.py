@@ -646,7 +646,6 @@ class StockPicking(models.Model):
 
 
     def action_download_order_for_supply_excel(self):
-        # Safety: if called without selected records (e.g. list view context), pull active_ids
         if not self:
             active_ids = self.env.context.get('active_ids', [])
             self = self.browse(active_ids)
@@ -693,7 +692,7 @@ class StockPicking(models.Model):
 
             partner = picking.partner_id
             clinic = picking.supply_clinic_id
-            so = picking.sale_order
+            auto_pos = picking.auto_po_ids
 
             # Patient ID from partner.patient_id (fallback to ref/id)
             patient_id_val = ''
@@ -707,6 +706,13 @@ class StockPicking(models.Model):
                 else:
                     patient_id_val = partner.ref or partner.id or ''
 
+            # Auto-Created POs fields
+            po_names = ', '.join(auto_pos.mapped('name')) if auto_pos else ''
+            po_dates = ', '.join(
+                po.date_approve.strftime('%Y-%m-%d %H:%M:%S')
+                for po in auto_pos if po.date_approve
+            ) if auto_pos else ''
+
             base_vals = [
                 patient_id_val,
                 partner.name or '',
@@ -714,13 +720,12 @@ class StockPicking(models.Model):
                 getattr(clinic, 'code', '') or '',
                 clinic.region_id.name if hasattr(clinic, 'region_id') and clinic.region_id else '',
                 clinic.city or '',
-                so.name or '',
-                so.date_order or '',
+                po_names,
+                po_dates,
             ]
 
             moves = picking.move_ids_without_package or picking.move_ids
             if not moves:
-                # Write header-level row even if no moves
                 sheet.write(row_idx, 0, base_vals[0])
                 sheet.write(row_idx, 1, base_vals[1])
                 sheet.write(row_idx, 2, base_vals[2])
@@ -728,10 +733,7 @@ class StockPicking(models.Model):
                 sheet.write(row_idx, 4, base_vals[4])
                 sheet.write(row_idx, 5, base_vals[5])
                 sheet.write(row_idx, 6, base_vals[6])
-                if base_vals[7]:
-                    sheet.write_datetime(row_idx, 7, base_vals[7], date_format)
-                else:
-                    sheet.write(row_idx, 7, '')
+                sheet.write(row_idx, 7, base_vals[7])
                 row_idx += 1
                 continue
 
@@ -749,10 +751,7 @@ class StockPicking(models.Model):
                 sheet.write(row_idx, 4, base_vals[4])
                 sheet.write(row_idx, 5, base_vals[5])
                 sheet.write(row_idx, 6, base_vals[6])
-                if base_vals[7]:
-                    sheet.write_datetime(row_idx, 7, base_vals[7], date_format)
-                else:
-                    sheet.write(row_idx, 7, '')
+                sheet.write(row_idx, 7, base_vals[7])
 
                 sheet.write(row_idx, 8, move.product_id.display_name or '')
                 sheet.write(row_idx, 9, left_ear)
