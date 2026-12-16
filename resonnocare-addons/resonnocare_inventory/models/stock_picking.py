@@ -644,6 +644,7 @@ class StockPicking(models.Model):
         
         return valid_pickings
 
+
     def action_download_order_for_supply_excel(self):
         output = io.BytesIO()
         workbook = xlsxwriter.Workbook(output, {'in_memory': True})
@@ -678,13 +679,35 @@ class StockPicking(models.Model):
         sheet.set_column(0, len(headers) - 1, 18)
 
         row_idx = 1
+        seen_pickings = set()
+
         for picking in self:
+            # Skip pickings without patient/clinic
+            if not picking.partner_id or not picking.supply_clinic_id:
+                continue
+            if picking.id in seen_pickings:
+                continue
+            seen_pickings.add(picking.id)
+
             partner = picking.partner_id
             clinic = picking.supply_clinic_id
             so = picking.sale_order
 
+            # Patient ID from partner.patient_id (fallback to ref/id)
+            patient_id_val = ''
+            if partner:
+                patient_rec = getattr(partner, 'patient_id', False)
+                if patient_rec:
+                    if hasattr(patient_rec, 'id'):
+                        patient_id_val = patient_rec.id
+                    else:
+                        patient_id_val = patient_rec
+                else:
+                    patient_id_val = partner.ref or partner.id or ''
+
+            # Picking-level values repeated on each operation row
             base_vals = [
-                partner.ref or partner.id or '',
+                patient_id_val,
                 partner.name or '',
                 clinic.name or '',
                 getattr(clinic, 'code', '') or '',
@@ -696,10 +719,22 @@ class StockPicking(models.Model):
 
             moves = picking.move_ids_without_package or picking.move_ids
             if not moves:
-                sheet.write_row(row_idx, 0, base_vals)
+                # Write one row with picking header even if no moves
+                sheet.write(row_idx, 0, base_vals[0])
+                sheet.write(row_idx, 1, base_vals[1])
+                sheet.write(row_idx, 2, base_vals[2])
+                sheet.write(row_idx, 3, base_vals[3])
+                sheet.write(row_idx, 4, base_vals[4])
+                sheet.write(row_idx, 5, base_vals[5])
+                sheet.write(row_idx, 6, base_vals[6])
+                if base_vals[7]:
+                    sheet.write_datetime(row_idx, 7, base_vals[7], date_format)
+                else:
+                    sheet.write(row_idx, 7, '')
                 row_idx += 1
                 continue
 
+            # One row per stock.move (separate line per operation)
             for move in moves:
                 left_ear = 'Yes' if move.is_left_ear else 'No'
                 right_ear = 'Yes' if move.is_right_ear else 'No'
