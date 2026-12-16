@@ -644,7 +644,6 @@ class StockPicking(models.Model):
         
         return valid_pickings
 
-    @api.model
     def action_download_order_for_supply_excel(self):
         output = io.BytesIO()
         workbook = xlsxwriter.Workbook(output, {'in_memory': True})
@@ -655,7 +654,6 @@ class StockPicking(models.Model):
         float_format = workbook.add_format({'num_format': '#,##0.00'})
 
         headers = [
-            # Picking / Contact / Clinic / PO
             'Contact/Patient ID',
             'Contact',
             'Clinic/Clinic Name',
@@ -664,7 +662,6 @@ class StockPicking(models.Model):
             'Clinic/City',
             'Auto-Created POs/Display Name',
             'Auto-Created POs/Confirmation Date',
-            # Operations tab fields (excluding Serial Number)
             'Operations/Product',
             'Operations/Left Ear',
             'Operations/Right Ear',
@@ -721,7 +718,6 @@ class StockPicking(models.Model):
                 else:
                     sheet.write(row_idx, 7, '')
 
-                # Operations columns
                 sheet.write(row_idx, 8, move.product_id.display_name or '')
                 sheet.write(row_idx, 9, left_ear)
                 sheet.write(row_idx, 10, right_ear)

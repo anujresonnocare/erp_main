@@ -245,6 +245,7 @@
         <field name="state">code</field>
         <field name="code">action = env["stock.picking"].with_context(**env.context).action_download_order_for_supply_excel()</field>
     </record>
+    
 
     <record id="action_open_docket_upload_wizard_server" model="ir.actions.server">
         <field name="name">Bulk Docket Upload</field>
