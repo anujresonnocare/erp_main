@@ -154,6 +154,16 @@ class CdtFittingReportWizard(models.TransientModel):
             'sale': sum(m['sale'] or 0 for m in metrics_list),
         }
 
+    def _negate_metrics(self, metrics):
+        """Return a copy of metrics with all numeric values negated."""
+        return {
+            'qty': -(metrics['qty'] or 0),
+            'gross_mrp': -(metrics['gross_mrp'] or 0),
+            'discount_pct': -(metrics['discount_pct'] or 0),
+            'discount_amt': -(metrics['discount_amt'] or 0),
+            'sale': -(metrics['sale'] or 0),
+        }
+
     def _empty_metrics(self):
         return {'qty': 0.0, 'gross_mrp': 0.0, 'discount_pct': 0.0,
                 'discount_amt': 0.0, 'sale': 0.0}
@@ -178,16 +188,24 @@ class CdtFittingReportWizard(models.TransientModel):
 
         result = []
         for appt in appointments:
-            sale_order = (appt.sale_order_id
-                          or appt.parent_appointment_id.sale_order_id)
-            if not sale_order:
-                continue
-
             if appt.status in ('no_show', 'cancelled'):
                 continue
 
             is_fitting = (fitting_type and appt.appointment_type_id.id == fitting_type.id)
             is_cancel = (cancel_type and appt.appointment_type_id.id == cancel_type.id)
+
+            # ---- Sale order resolution ----
+            if is_cancel:
+                sale_order = getattr(appt, 'return_order_id', False)
+                if not sale_order:
+                    sale_order = (appt.sale_order_id
+                                  or appt.parent_appointment_id.sale_order_id)
+            else:
+                sale_order = (appt.sale_order_id
+                              or appt.parent_appointment_id.sale_order_id)
+
+            if not sale_order:
+                continue
 
             ha_lines = [l for l in sale_order.order_line if self._is_ha_product(l)]
             if not ha_lines:
@@ -199,7 +217,9 @@ class CdtFittingReportWizard(models.TransientModel):
 
             if is_cancel:
                 for line in ha_lines:
-                    bucket_cancel.append(self._line_metrics(line))
+                    # Negate cancellation values so they subtract in totals
+                    m = self._line_metrics(line)
+                    bucket_cancel.append(self._negate_metrics(m))
             elif is_fitting and appt.status == 'completed':
                 for line in ha_lines:
                     bucket_fitting.append(self._line_metrics(line))
@@ -215,7 +235,12 @@ class CdtFittingReportWizard(models.TransientModel):
                     for line in ha_lines:
                         bucket_pending.append(self._line_metrics(line))
 
+            # Prescription Details: if this is a cancel appointment, the
+            # prescription values are also negative so totals stay balanced.
             prescription_metrics = [self._line_metrics(l) for l in ha_lines]
+            if is_cancel:
+                prescription_metrics = [self._negate_metrics(m)
+                                        for m in prescription_metrics]
 
             result.append({
                 'appointment': appt,
@@ -384,6 +409,7 @@ class CdtFittingReportWizard(models.TransientModel):
             col_i = len(base_headers)
             for _g, key in metric_groups:
                 m = r[key]
+                # Values for cancel rows are already negated in the data
                 worksheet.write(row, col_i, m['qty'] or 0, number_format)
                 worksheet.write(row, col_i + 1, m['gross_mrp'] or 0, currency_format)
                 worksheet.write(row, col_i + 2,
@@ -464,7 +490,6 @@ class CdtFittingReportWizard(models.TransientModel):
         # -------------------------------------------------------------- #
         row += 2  # spacer
 
-        # Summary metric groups: Qty, Gross MRP, Discount Amt, Gross Sale
         sum_metric_groups = [
             ('Opening Pending Fitting', 'opening_pending'),
             ('Prescription Details', 'prescription'),
@@ -476,13 +501,11 @@ class CdtFittingReportWizard(models.TransientModel):
                               'Discount Amt (Rs.)', 'Gross Sale (Rs.)']
         sum_cols = 2 + len(sum_metric_groups) * len(sum_metric_headers)
 
-        # Title
         worksheet.merge_range(row, 0, row, sum_cols - 1,
                               'SUMMARY - REGION / AREA BUSINESS MANAGER',
                               title_format)
         row += 1
 
-        # Group header row
         worksheet.merge_range(row, 0, row + 1, 0, 'Region', header_sub)
         worksheet.merge_range(row, 1, row + 1, 1, 'Area Business Manager', header_sub)
 
@@ -494,7 +517,6 @@ class CdtFittingReportWizard(models.TransientModel):
             col += len(sum_metric_headers)
         row += 1
 
-        # Sub-header row
         col = 2
         for _gt, _key in sum_metric_groups:
             for i, sh in enumerate(sum_metric_headers):
@@ -503,15 +525,12 @@ class CdtFittingReportWizard(models.TransientModel):
             col += len(sum_metric_headers)
         row += 1
 
-        # --- Summary data helper ---
-        def write_summary_total(label_cols, entries, fmt, region_label='', asm_label=''):
+        def write_summary_total(label_cols, entries, fmt,
+                                region_label='', asm_label=''):
             nonlocal row
-            # Region / ASM label cells
             if label_cols == 2:
                 worksheet.write(row, 0, region_label, fmt)
                 worksheet.write(row, 1, asm_label, fmt)
-            elif label_cols == 1:
-                worksheet.merge_range(row, 0, row, 1, region_label, fmt)
             else:
                 worksheet.merge_range(row, 0, row, 1, region_label, fmt)
 
