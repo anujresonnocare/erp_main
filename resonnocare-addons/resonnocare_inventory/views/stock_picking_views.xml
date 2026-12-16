@@ -243,7 +243,8 @@
         <field name="binding_model_id" ref="stock.model_stock_picking"/>
         <field name="binding_view_types">list,form</field>
         <field name="state">code</field>
-        <field name="code">action = env["stock.picking"].with_context(**env.context).action_download_order_for_supply_excel()</field>
+        <!-- <field name="code">action = env["stock.picking"].with_context(**env.context).action_download_order_for_supply_excel()</field> -->
+        <field name="code">action = env["stock.picking"].browse(env.context.get('active_ids', [])).with_context(**env.context).action_download_order_for_supply_excel()</field>
     </record>
     
 
