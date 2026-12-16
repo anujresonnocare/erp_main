@@ -646,6 +646,11 @@ class StockPicking(models.Model):
 
 
     def action_download_order_for_supply_excel(self):
+        # Safety: if called without selected records (e.g. list view context), pull active_ids
+        if not self:
+            active_ids = self.env.context.get('active_ids', [])
+            self = self.browse(active_ids)
+
         output = io.BytesIO()
         workbook = xlsxwriter.Workbook(output, {'in_memory': True})
         sheet = workbook.add_worksheet('Pickings Operations')
@@ -682,9 +687,6 @@ class StockPicking(models.Model):
         seen_pickings = set()
 
         for picking in self:
-            # Skip pickings without patient/clinic
-            if not picking.partner_id or not picking.supply_clinic_id:
-                continue
             if picking.id in seen_pickings:
                 continue
             seen_pickings.add(picking.id)
@@ -705,7 +707,6 @@ class StockPicking(models.Model):
                 else:
                     patient_id_val = partner.ref or partner.id or ''
 
-            # Picking-level values repeated on each operation row
             base_vals = [
                 patient_id_val,
                 partner.name or '',
@@ -719,7 +720,7 @@ class StockPicking(models.Model):
 
             moves = picking.move_ids_without_package or picking.move_ids
             if not moves:
-                # Write one row with picking header even if no moves
+                # Write header-level row even if no moves
                 sheet.write(row_idx, 0, base_vals[0])
                 sheet.write(row_idx, 1, base_vals[1])
                 sheet.write(row_idx, 2, base_vals[2])
@@ -734,7 +735,7 @@ class StockPicking(models.Model):
                 row_idx += 1
                 continue
 
-            # One row per stock.move (separate line per operation)
+            # Separate line per move
             for move in moves:
                 left_ear = 'Yes' if move.is_left_ear else 'No'
                 right_ear = 'Yes' if move.is_right_ear else 'No'
