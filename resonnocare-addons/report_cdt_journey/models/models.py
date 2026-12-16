@@ -97,7 +97,6 @@ class CdtJourneyReportWizard(models.TransientModel):
     )
     RATIO_PREFIXES = ('asp', 'na_pct', 'hl_pct', 'conv_pct', 'bin_pct')
 
-    # Standalone single-column metrics (no source breakdown)
     SINGLE_COLUMN_PREFIXES = ('can_ha', 'can_pap')
 
     # =====================================================================
@@ -134,6 +133,28 @@ class CdtJourneyReportWizard(models.TransientModel):
         if self.date_from > self.date_to:
             raise ValidationError(_('Date From cannot be greater than Date To.'))
         return self._generate_excel_report()
+
+    # =====================================================================
+    # DATE RANGE HELPER FOR ALL REPORT TYPES
+    # =====================================================================
+    def _compute_date_range_for_type(self, rtype, custom_from=None, custom_to=None):
+        today = fields.Date.today()
+        if rtype == 'ytd':
+            if today.month >= 4:
+                d_from = date(today.year, 4, 1)
+            else:
+                d_from = date(today.year - 1, 4, 1)
+            return d_from, today
+        elif rtype == 'mtd':
+            return date(today.year, today.month, 1), today
+        elif rtype == 'wtd':
+            monday = today - timedelta(days=today.weekday())
+            return monday, today
+        elif rtype == 'yday':
+            yesterday = today - timedelta(days=1)
+            return yesterday, yesterday
+        else:
+            return custom_from, custom_to
 
     # =====================================================================
     # SOURCE HIERARCHY
@@ -329,7 +350,6 @@ class CdtJourneyReportWizard(models.TransientModel):
         ])
 
     def _get_return_order_amount(self, return_order):
-        """Return the negative sale order amount from return_order_id."""
         if not return_order:
             return 0.0
         amt = (
@@ -342,15 +362,9 @@ class CdtJourneyReportWizard(models.TransientModel):
             amt = float(amt)
         except Exception:
             amt = 0.0
-        # Return order amounts are cancellations => always negative
         return -abs(amt)
 
     def _classify_cancel_bucket(self, cancel_appt, return_order):
-        """Decide whether an Order Cancel appointment belongs to HA or PAP.
-        Checks the linked sale/return orders' products first, then falls back
-        to the appointment type / parent appointment.
-        """
-        # 1) Check products on return order or linked sale order lines
         orders_to_check = []
         if return_order:
             orders_to_check.append(return_order)
@@ -373,9 +387,8 @@ class CdtJourneyReportWizard(models.TransientModel):
                 if self._is_ha_product(product):
                     return 'ha'
                 if 'Speech' in str(cat):
-                    return 'ha'  # HA bucket fallback per current layout
+                    return 'ha'
 
-        # 2) Parent appointment type hint
         if cancel_appt.parent_appointment_id:
             if self._is_sleep_type(cancel_appt.parent_appointment_id):
                 return 'pap'
@@ -385,7 +398,6 @@ class CdtJourneyReportWizard(models.TransientModel):
                     self._is_fitting_type(cancel_appt.parent_appointment_id)):
                 return 'ha'
 
-        # 3) Default: treat as HA cancellation
         return 'ha'
 
     # =====================================================================
@@ -394,7 +406,6 @@ class CdtJourneyReportWizard(models.TransientModel):
     def _empty_metrics(self, all_keys):
         m = {}
 
-        # HA funnel
         m['diag_appts']              = 0
         m['ht_booked']               = 0
         m['ht_attended']             = 0
@@ -408,13 +419,11 @@ class CdtJourneyReportWizard(models.TransientModel):
         m['gross_rev_ha']            = 0.0
         m['fitt_rev_ha']             = 0.0
 
-        # HA ratio KPIs
         m['na_pct']                  = 0.0
         m['hl_pct']                  = 0.0
         m['conv_pct']                = 0.0
         m['bin_pct']                 = 0.0
 
-        # Speech
         m['speech_booked']           = 0
         m['speech_attended']         = 0
         m['therapy_enrolls']         = 0
@@ -422,7 +431,6 @@ class CdtJourneyReportWizard(models.TransientModel):
         m['disc_rev_speech']         = 0.0
         m['gross_rev_speech']        = 0.0
 
-        # Sleep
         m['sleep_booked']            = 0
         m['sleep_attended']          = 0
         m['pap_conversions']         = 0
@@ -430,7 +438,6 @@ class CdtJourneyReportWizard(models.TransientModel):
         m['disc_rev_sleep']          = 0.0
         m['gross_rev_sleep']         = 0.0
 
-        # Diagnostics
         m['mrp_diag_ha']             = 0.0
         m['disc_rev_diag_ha']        = 0.0
         m['gross_rev_diag_ha']       = 0.0
@@ -441,16 +448,13 @@ class CdtJourneyReportWizard(models.TransientModel):
         m['disc_rev_diag_sleep']     = 0.0
         m['gross_rev_diag_sleep']    = 0.0
 
-        # Net Revenue rollups
         m['net_rev_device']          = 0.0
         m['net_rev_diag']            = 0.0
         m['net_rev_all']             = 0.0
 
-        # Cancellations (standalone, negative amounts)
         m['cancellation_ha']         = 0.0
         m['cancellation_pap']        = 0.0
 
-        # Dynamic per-source
         for prefix in self.INT_PREFIXES:
             for key in all_keys:
                 m[f'{prefix}_{key}'] = 0
@@ -486,9 +490,7 @@ class CdtJourneyReportWizard(models.TransientModel):
                 if appt.parent_appointment_id else False
             )
 
-            # -----------------------------------------------------
             # BLOCK A: HA FUNNEL
-            # -----------------------------------------------------
             if self._is_diagnostic_type(appt):
                 m['diag_appts'] += 1
                 bump('da', 1)
@@ -533,9 +535,7 @@ class CdtJourneyReportWizard(models.TransientModel):
                     m['gross_rev_ha'] += gross
                     bump('gr', gross)
 
-            # -----------------------------------------------------
             # BLOCK B: SPEECH
-            # -----------------------------------------------------
             if self._is_speech_type(appt):
                 m['speech_booked'] += 1
                 bump('sphb', 1)
@@ -567,9 +567,7 @@ class CdtJourneyReportWizard(models.TransientModel):
                         m['gross_rev_speech'] += gross
                         bump('sgr', gross)
 
-            # -----------------------------------------------------
             # BLOCK C: SLEEP
-            # -----------------------------------------------------
             if self._is_sleep_type(appt):
                 m['sleep_booked'] += 1
                 bump('slpb', 1)
@@ -601,9 +599,7 @@ class CdtJourneyReportWizard(models.TransientModel):
                         m['gross_rev_sleep'] += gross
                         bump('slgr', gross)
 
-            # -----------------------------------------------------
             # BLOCK D: DIAGNOSTICS REVENUE
-            # -----------------------------------------------------
             if is_completed and sale_order:
                 diag_bucket = None
 
@@ -650,9 +646,7 @@ class CdtJourneyReportWizard(models.TransientModel):
                         m['gross_rev_diag_sleep']  += so_gross
                         bump('dgsl', so_gross)
 
-            # -----------------------------------------------------
             # BLOCK E: FITTING REVENUE (HA)
-            # -----------------------------------------------------
             if self._is_fitting_type(appt) and is_completed and sale_order:
                 fit_rev = 0.0
                 for l in sale_order.order_line:
@@ -664,10 +658,7 @@ class CdtJourneyReportWizard(models.TransientModel):
                 m['fitt_rev_ha'] += fit_rev
                 bump('fit', fit_rev)
 
-            # -----------------------------------------------------
-            # BLOCK F: CANCELLATIONS (HA & PAP) — negative amounts
-            #   From Order Cancel appointments carrying return_order_id.
-            # -----------------------------------------------------
+            # BLOCK F: CANCELLATIONS (HA & PAP)
             return_order = (
                 getattr(appt, 'return_order_id', False)
                 or (getattr(sale_order, 'return_order_id', False) if sale_order else False)
@@ -684,9 +675,7 @@ class CdtJourneyReportWizard(models.TransientModel):
                     else:
                         m['cancellation_ha'] += cancel_amt
 
-        # -----------------------------------------------------------------
         # NET REVENUE ROLLUPS
-        # -----------------------------------------------------------------
         m['net_rev_device'] = (
             m['gross_rev_ha']
             + m['gross_rev_speech']
@@ -700,18 +689,14 @@ class CdtJourneyReportWizard(models.TransientModel):
         )
         m['net_rev_all'] = m['net_rev_device'] + m['net_rev_diag']
 
-        # -----------------------------------------------------------------
         # DERIVED METRICS (ratios) — OVERALL
-        # -----------------------------------------------------------------
         m['asp'] = (m['gross_rev_ha'] / m['ha_units']) if m['ha_units'] else 0.0
         m['na_pct'] = (m['ht_attended'] / m['ht_booked']) * 100 if m['ht_booked'] else 0.0
         m['hl_pct'] = (m['hearing_loss'] / m['ht_attended']) * 100 if m['ht_attended'] else 0.0
         m['conv_pct'] = (m['conversions_ha'] / m['hearing_loss']) * 100 if m['hearing_loss'] else 0.0
         m['bin_pct'] = (m['binaural'] / m['conversions_ha']) * 100 if m['conversions_ha'] else 0.0
 
-        # -----------------------------------------------------------------
         # DERIVED METRICS (ratios + net revenue) — PER SOURCE
-        # -----------------------------------------------------------------
         for key in all_keys:
             units  = m.get(f'ha_{key}', 0)
             booked = m.get(f'htb_{key}', 0)
@@ -742,375 +727,8 @@ class CdtJourneyReportWizard(models.TransientModel):
 
         return m
 
-
-    
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-    def _write_sheet_to_workbook(self, workbook, sheet_name, clinics,
-                                    hierarchy, source_map, all_keys,
-                                    formats, rtype):
-        ws = workbook.add_worksheet(sheet_name)
-        ws.set_zoom(70)
-
-        HEADER_ROW_METRIC = 0
-        HEADER_ROW_PARENT = 1
-        HEADER_ROW_CHILD  = 2
-        DATA_START_ROW    = 3
-
-        base_header_format     = formats['base_header']
-        parent_header_format   = formats['parent_header']
-        overall_header_format  = formats['overall_header']
-        child_header_format    = formats['child_header']
-        cancel_header_format   = formats['cancel_header']
-        text_format            = formats['text']
-        text_left_format       = formats['text_left']
-        number_format          = formats['number']
-        currency_format        = formats['currency']
-        percent_format         = formats['percent']
-        am_header_format       = formats['am_header']
-        date_format            = formats['date']
-        total_format           = formats['total']['text']
-        total_left_format      = formats['total']['text_left']
-        region_total_format    = formats['region']['text']
-        region_total_left_format = formats['region']['text_left']
-        india_total_format     = formats['india']['text']
-        india_total_left_format = formats['india']['text_left']
-
-        base_headers = [
-            ('Store Name', 30),
-            ('StoreCode', 10),
-            ('City', 14),
-            ('State', 14),
-            ('Area Manager', 14),
-            ('Region', 10),
-            ('Clinic Type', 10),
-            ('Opening Date', 12),
-            ('Store Version', 14),
-        ]
-        for i, (h, w) in enumerate(base_headers):
-            ws.merge_range(HEADER_ROW_METRIC, i, HEADER_ROW_CHILD, i,
-                            h, base_header_format)
-            ws.set_column(i, i, w)
-
-        METRIC_GROUPS = [
-            ('TOTAL # DIAGNOSTIC APPTS',                 'da',       'number'),
-            ('TOTAL # HEARING TEST BOOKED',              'htb',      'number'),
-            ('TOTAL # HEARING TEST ATTENDED',            'hta',      'number'),
-            ('NET ATTENDANCE %',                         'na_pct',   'percent'),
-            ('TOTAL # HEARING LOSS',                     'hl',       'number'),
-            ('HEARING TEST OPPORTUNITY % (HL)',          'hl_pct',   'percent'),
-            ('# CONVERSIONS (Rx) (HA)',                  'cp',       'number'),
-            ('CONVERSION RATE %',                        'conv_pct', 'percent'),
-            ('# BINAURAL (Rx)',                          'bin',      'number'),
-            ('BINAURAL RATE %',                          'bin_pct',  'percent'),
-            ('HA UNITS',                                 'ha',       'number'),
-            ('ASP',                                      'asp',      'currency'),
-            ('MRP (HA)',                                 'mrp',      'currency'),
-            ('DISCOUNT (HA)',                            'disc',     'currency'),
-            ('GROSS REVENUE (HA)',                       'gr',       'currency'),
-            ('FITTING REVENUE (HA)',                     'fit',      'currency'),
-
-            ('MRP (AUDIOLOGY DIAGNOSTICS)',              'mrpgh',    'currency'),
-            ('DISCOUNT (AUDIOLOGY DIAGNOSTICS)',         'discgh',   'currency'),
-            ('GROSS REVENUE (AUDIOLOGY DIAGNOSTICS)',    'dgha',     'currency'),
-
-            ('TOTAL # SPEECH APPT BOOKED',               'sphb',     'number'),
-            ('TOTAL # SPEECH APPT ATTENDED',             'spha',     'number'),
-            ('TOTAL # THERAPY ENROLLS',                  'ther',     'number'),
-
-            ('MRP (SPEECH - Assessment +Therapy)',       'mrpgp',    'currency'),
-            ('DISCOUNT (SPEECH - Assessment +Therapy)',  'discgp',   'currency'),
-            ('GROSS REVENUE (SPEECH - Assessment +Therapy)', 'dgsp', 'currency'),
-
-            ('TOTAL # SLEEP APPT BOOKED',                'slpb',     'number'),
-            ('TOTAL # SLEEP APPT ATTENDED',              'slpa',     'number'),
-            ('TOTAL # CONVERSION (Rx) PAP',              'pap',      'number'),
-
-            ('MRP (SLEEP TEST + PAP RENTAL+PAP SALE)',                'mrpgl',    'currency'),
-            ('DISCOUNT (SLEEP SLEEP TEST + PAP RENTAL+PAP SALE)',     'discgl',   'currency'),
-            ('GROSS REVENUE (SLEEP SLEEP TEST + PAP RENTAL+PAP SALE)', 'dgsl',    'currency'),
-
-            ('TOTAL NET REVENUE (DEVICE/THERAPY)',       'nr_dev',   'currency'),
-            ('TOTAL NET REVENUE (DIAGNOSTICS)',          'nr_diag',  'currency'),
-            ('TOTAL NET REVENUE ALL SERVICES',           'nr_all',   'currency'),
-
-            ('Cancellation HA',                          'can_ha',   'currency'),
-            ('Cancellation PAP',                         'can_pap',  'currency'),
-        ]
-
-        col = 9
-        metric_start_cols = {}
-
-        for metric_name, prefix, fmt_type in METRIC_GROUPS:
-            start_col = col
-            is_single = prefix in self.SINGLE_COLUMN_PREFIXES
-
-            if is_single:
-                ws.write(HEADER_ROW_METRIC, start_col, metric_name, cancel_header_format)
-                ws.merge_range(HEADER_ROW_PARENT, start_col,
-                                HEADER_ROW_CHILD,  start_col,
-                                'OVERALL', overall_header_format)
-                ws.set_column(start_col, start_col, 16)
-
-                metric_start_cols[prefix] = {
-                    'start': start_col,
-                    'overall': start_col,
-                    'children': {},
-                    'fmt_type': fmt_type,
-                    'single': True,
-                }
-                col = start_col + 1
-                continue
-
-            parent_span_start = col
-
-            for parent in hierarchy:
-                valid_children = [c for c in parent['children'] if c['key'] in all_keys]
-                if not valid_children:
-                    continue
-                span = len(valid_children)
-                ws.merge_range(
-                    HEADER_ROW_PARENT, parent_span_start,
-                    HEADER_ROW_PARENT, parent_span_start + span - 1,
-                    parent['block_label'], parent_header_format
-                )
-                parent_span_start += span
-
-            overall_col = parent_span_start
-            ws.merge_range(HEADER_ROW_PARENT, overall_col,
-                            HEADER_ROW_CHILD,  overall_col,
-                            'OVERALL', overall_header_format)
-            ws.set_column(overall_col, overall_col, 12)
-
-            child_col = start_col
-            child_col_map = {}
-            for parent in hierarchy:
-                for child in parent['children']:
-                    if child['key'] not in all_keys:
-                        continue
-                    ws.write(HEADER_ROW_CHILD, child_col, child['name'], child_header_format)
-                    ws.set_column(child_col, child_col, 11)
-                    child_col_map[child['key']] = child_col
-                    child_col += 1
-
-            ws.merge_range(HEADER_ROW_METRIC, start_col,
-                            HEADER_ROW_METRIC, overall_col,
-                            metric_name, base_header_format)
-
-            metric_start_cols[prefix] = {
-                'start': start_col,
-                'overall': overall_col,
-                'children': child_col_map,
-                'fmt_type': fmt_type,
-                'single': False,
-            }
-            col = overall_col + 1
-
-        opening_date_col = col
-        ws.merge_range(HEADER_ROW_METRIC, opening_date_col,
-                        HEADER_ROW_CHILD,  opening_date_col,
-                        'Opening Date', base_header_format)
-        ws.set_column(opening_date_col, opening_date_col, 12)
-
-        closed_date_col = col + 1
-        ws.merge_range(HEADER_ROW_METRIC, closed_date_col,
-                        HEADER_ROW_CHILD,  closed_date_col,
-                        'Closed Date', base_header_format)
-        ws.set_column(closed_date_col, closed_date_col, 12)
-
-        total_cols = col + 2
-
-        overall_map = {
-            'da':     'diag_appts',
-            'htb':    'ht_booked',
-            'hta':    'ht_attended',
-            'hl':     'hearing_loss',
-            'cp':     'conversions_ha',
-            'bin':    'binaural',
-            'ha':     'ha_units',
-            'asp':    'asp',
-            'na_pct':   'na_pct',
-            'hl_pct':   'hl_pct',
-            'conv_pct': 'conv_pct',
-            'bin_pct':  'bin_pct',
-
-            'mrp':    'mrp_ha',
-            'disc':   'disc_rev_ha',
-            'gr':     'gross_rev_ha',
-            'fit':    'fitt_rev_ha',
-
-            'sphb':   'speech_booked',
-            'spha':   'speech_attended',
-            'ther':   'therapy_enrolls',
-            'mrpsp':  'mrp_speech',
-            'discsp': 'disc_rev_speech',
-            'sgr':    'gross_rev_speech',
-
-            'slpb':   'sleep_booked',
-            'slpa':   'sleep_attended',
-            'pap':    'pap_conversions',
-            'mrpsl':  'mrp_sleep',
-            'discsl': 'disc_rev_sleep',
-            'slgr':   'gross_rev_sleep',
-
-            'mrpgh':  'mrp_diag_ha',
-            'discgh': 'disc_rev_diag_ha',
-            'dgha':   'gross_rev_diag_ha',
-            'mrpgp':  'mrp_diag_speech',
-            'discgp': 'disc_rev_diag_speech',
-            'dgsp':   'gross_rev_diag_speech',
-            'mrpgl':  'mrp_diag_sleep',
-            'discgl': 'disc_rev_diag_sleep',
-            'dgsl':   'gross_rev_diag_sleep',
-
-            'nr_dev':  'net_rev_device',
-            'nr_diag': 'net_rev_diag',
-            'nr_all':  'net_rev_all',
-
-            'can_ha':  'cancellation_ha',
-            'can_pap': 'cancellation_pap',
-        }
-
-
     # =====================================================================
-    # DATE RANGE HELPER FOR ALL REPORT TYPES
-    # =====================================================================
-    def _compute_date_range_for_type(self, rtype, custom_from=None, custom_to=None):
-        today = fields.Date.today()
-        if rtype == 'ytd':
-            # Financial year (April 1)
-            if today.month >= 4:
-                d_from = date(today.year, 4, 1)
-            else:
-                d_from = date(today.year - 1, 4, 1)
-            return d_from, today
-        elif rtype == 'mtd':
-            return date(today.year, today.month, 1), today
-        elif rtype == 'wtd':
-            monday = today - timedelta(days=today.weekday())
-            return monday, today
-        elif rtype == 'yday':
-            yesterday = today - timedelta(days=1)
-            return yesterday, yesterday
-        else:  # custom
-            return custom_from, custom_to
-
-    # =====================================================================
-    # GENERATE ALL REPORT TYPES IN ONE WORKBOOK + EMAIL
-    # =====================================================================
-    def action_generate_all_reports_and_email(self):
-        """Generate all 5 report types in one workbook, then email the file."""
-        self.ensure_one()
-
-        all_types = [
-            ('ytd', 'YTD'),
-            ('mtd', 'MTD'),
-            ('wtd', 'WTD'),
-            ('yday', 'YDAY'),
-            ('custom', 'CUSTOM'),
-        ]
-
-        clinics = self._get_clinics()
-        if not clinics:
-            raise ValidationError(_('No clinics found.'))
-
-        hierarchy = self._get_source_hierarchy()
-        source_map, all_keys = self._build_source_map(hierarchy)
-        if not all_keys:
-            raise ValidationError(
-                _('No custom source children found. Please configure Source Hierarchy.')
-            )
-
-        output = io.BytesIO()
-        workbook = xlsxwriter.Workbook(output, {'in_memory': True})
-
-        # Build formats once (same as original)
-        formats = self._build_excel_formats(workbook)
-
-        for rtype, sheet_name in all_types:
-            d_from, d_to = self._compute_date_range_for_type(
-                rtype,
-                custom_from=self.date_from if rtype == 'custom' else None,
-                custom_to=self.date_to if rtype == 'custom' else None,
-            )
-            if rtype == 'custom' and (not d_from or not d_to):
-                continue
-            if not d_from or not d_to or d_from > d_to:
-                continue
-
-            # Temporarily set dates on the wizard for the existing helpers
-            original_from, original_to = self.date_from, self.date_to
-            self.date_from, self.date_to = d_from, d_to
-
-            self._write_sheet_to_workbook(
-                workbook, sheet_name, clinics, hierarchy,
-                source_map, all_keys, formats, rtype
-            )
-
-            self.date_from, self.date_to = original_from, original_to
-
-        workbook.close()
-        file_data = output.getvalue()
-        today = fields.Date.today()
-        file_name = f"{self.file_name}_ALL_REPORTS_{today.strftime('%Y%m%d')}.xlsx"
-        file_data_base64 = base64.b64encode(file_data)
-
-        attachment = self.env['ir.attachment'].create({
-            'name': file_name,
-            'type': 'binary',
-            'datas': file_data_base64,
-            'mimetype': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-            'res_model': 'cdt.journey.report.wizard',
-            'res_id': self.id,
-        })
-
-        # Send email to heads
-        self._send_report_email(attachment, file_name)
-
-        return {
-            'type': 'ir.actions.act_url',
-            'url': f'/web/content/{attachment.id}?download=true',
-            'target': 'new',
-        }
-
-    # =====================================================================
-    # EMAIL TO HEADS (HARDCODED)
-    # =====================================================================
-    def _send_report_email(self, attachment, file_name):
-        emails = [
-            'head1@example.com',
-            'head2@example.com',
-            'manager@example.com',
-        ]
-        subject = f"CDT Journey Report - {file_name}"
-        body = (
-            "<p>Hello,</p>"
-            "<p>Please find attached the consolidated CDT Journey Report "
-            "containing all report types (YTD, MTD, WTD, Yesterday, Custom).</p>"
-            "<p>Regards,<br/>Odoo System</p>"
-        )
-        mail = self.env['mail.mail'].create({
-            'subject': subject,
-            'body_html': body,
-            'email_to': ','.join(emails),
-            'attachment_ids': [(4, attachment.id)],
-        })
-        mail.send()
-
-    # =====================================================================
-    # FORMAT BUILDER (reusable across sheets)
+    # FORMAT BUILDER (REUSABLE)
     # =====================================================================
     def _build_excel_formats(self, workbook):
         parent_header_format = workbook.add_format({
@@ -1255,172 +873,13 @@ class CdtJourneyReportWizard(models.TransientModel):
                 'text_left': india_total_left_format,
             },
         }
-    
-
-
-
-
-
-
-
-
 
     # =====================================================================
-    # EXCEL GENERATION
+    # WRITE ONE SHEET TO WORKBOOK (REUSED BY BOTH SINGLE & ALL)
     # =====================================================================
-    def _generate_excel_report(self):
-        clinics = self._get_clinics()
-        if not clinics:
-            raise ValidationError(_('No clinics found.'))
-
-        hierarchy = self._get_source_hierarchy()
-        source_map, all_keys = self._build_source_map(hierarchy)
-        if not all_keys:
-            raise ValidationError(
-                _('No custom source children found. Please configure Source Hierarchy.')
-            )
-
-        output = io.BytesIO()
-        workbook = xlsxwriter.Workbook(output, {'in_memory': True})
-
-        parent_header_format = workbook.add_format({
-            'bold': True, 'text_wrap': True, 'valign': 'vcenter', 'align': 'center',
-            'fg_color': '#1F4E78', 'font_color': 'white', 'border': 1, 'font_size': 10
-        })
-        child_header_format = workbook.add_format({
-            'bold': True, 'text_wrap': True, 'valign': 'vcenter', 'align': 'center',
-            'fg_color': '#D9E1F2', 'border': 1, 'font_size': 9
-        })
-        overall_header_format = workbook.add_format({
-            'bold': True, 'text_wrap': True, 'valign': 'vcenter', 'align': 'center',
-            'fg_color': '#FFD966', 'border': 1, 'font_size': 9
-        })
-        base_header_format = workbook.add_format({
-            'bold': True, 'text_wrap': True, 'valign': 'vcenter', 'align': 'center',
-            'fg_color': '#4472C4', 'font_color': 'white', 'border': 1, 'font_size': 9
-        })
-        cancel_header_format = workbook.add_format({
-            'bold': True, 'text_wrap': True, 'valign': 'vcenter', 'align': 'center',
-            'fg_color': '#C00000', 'font_color': 'white', 'border': 1, 'font_size': 9
-        })
-        text_format = workbook.add_format({
-            'border': 1, 'font_size': 9, 'text_wrap': True, 'valign': 'vcenter'
-        })
-        text_left_format = workbook.add_format({
-            'border': 1, 'font_size': 9, 'text_wrap': True, 'valign': 'vcenter', 'align': 'left'
-        })
-        number_format = workbook.add_format({
-            'num_format': '#,##0', 'border': 1, 'font_size': 9,
-            'align': 'center', 'valign': 'vcenter'
-        })
-        currency_format = workbook.add_format({
-            'num_format': '#,##0', 'border': 1, 'font_size': 9,
-            'align': 'right', 'valign': 'vcenter'
-        })
-        percent_format = workbook.add_format({
-            'num_format': '0.00"%"', 'border': 1, 'font_size': 9,
-            'align': 'center', 'valign': 'vcenter'
-        })
-        am_header_format = workbook.add_format({
-            'bold': True, 'text_wrap': True, 'valign': 'vcenter', 'align': 'left',
-            'fg_color': '#FFE699', 'border': 1, 'font_size': 10
-        })
-        total_format = workbook.add_format({
-            'bold': True, 'border': 1, 'font_size': 9, 'align': 'center',
-            'valign': 'vcenter', 'fg_color': '#E2EFDA'
-        })
-        total_left_format = workbook.add_format({
-            'bold': True, 'border': 1, 'font_size': 9, 'align': 'left',
-            'valign': 'vcenter', 'fg_color': '#E2EFDA'
-        })
-        total_number_format = workbook.add_format({
-            'bold': True, 'num_format': '#,##0', 'border': 1, 'font_size': 9,
-            'align': 'center', 'valign': 'vcenter', 'fg_color': '#E2EFDA'
-        })
-        total_currency_format = workbook.add_format({
-            'bold': True, 'num_format': '#,##0', 'border': 1, 'font_size': 9,
-            'align': 'right', 'valign': 'vcenter', 'fg_color': '#E2EFDA'
-        })
-        total_percent_format = workbook.add_format({
-            'bold': True, 'num_format': '0.00"%"', 'border': 1, 'font_size': 9,
-            'align': 'center', 'valign': 'vcenter', 'fg_color': '#E2EFDA'
-        })
-        region_total_format = workbook.add_format({
-            'bold': True, 'border': 1, 'font_size': 9, 'align': 'center',
-            'valign': 'vcenter', 'fg_color': '#DAEEF3'
-        })
-        region_total_left_format = workbook.add_format({
-            'bold': True, 'border': 1, 'font_size': 9, 'align': 'left',
-            'valign': 'vcenter', 'fg_color': '#DAEEF3'
-        })
-        region_total_number_format = workbook.add_format({
-            'bold': True, 'num_format': '#,##0', 'border': 1, 'font_size': 9,
-            'align': 'center', 'valign': 'vcenter', 'fg_color': '#DAEEF3'
-        })
-        region_total_currency_format = workbook.add_format({
-            'bold': True, 'num_format': '#,##0', 'border': 1, 'font_size': 9,
-            'align': 'right', 'valign': 'vcenter', 'fg_color': '#DAEEF3'
-        })
-        region_total_percent_format = workbook.add_format({
-            'bold': True, 'num_format': '0.00"%"', 'border': 1, 'font_size': 9,
-            'align': 'center', 'valign': 'vcenter', 'fg_color': '#DAEEF3'
-        })
-        india_total_format = workbook.add_format({
-            'bold': True, 'border': 1, 'font_size': 9, 'align': 'center',
-            'valign': 'vcenter', 'fg_color': '#FFC7CE'
-        })
-        india_total_left_format = workbook.add_format({
-            'bold': True, 'border': 1, 'font_size': 9, 'align': 'left',
-            'valign': 'vcenter', 'fg_color': '#FFC7CE'
-        })
-        india_total_number_format = workbook.add_format({
-            'bold': True, 'num_format': '#,##0', 'border': 1, 'font_size': 9,
-            'align': 'center', 'valign': 'vcenter', 'fg_color': '#FFC7CE'
-        })
-        india_total_currency_format = workbook.add_format({
-            'bold': True, 'num_format': '#,##0', 'border': 1, 'font_size': 9,
-            'align': 'right', 'valign': 'vcenter', 'fg_color': '#FFC7CE'
-        })
-        india_total_percent_format = workbook.add_format({
-            'bold': True, 'num_format': '0.00"%"', 'border': 1, 'font_size': 9,
-            'align': 'center', 'valign': 'vcenter', 'fg_color': '#FFC7CE'
-        })
-        date_format = workbook.add_format({
-            'border': 1, 'font_size': 9, 'num_format': 'dd-mmm-yyyy',
-            'align': 'center', 'valign': 'vcenter'
-        })
-
-        formats = {
-            'number': number_format,
-            'currency': currency_format,
-            'percent': percent_format,
-            'text': text_format,
-            'text_left': text_left_format,
-            'date': date_format,
-            'total': {
-                'number': total_number_format,
-                'currency': total_currency_format,
-                'percent': total_percent_format,
-                'text': total_format,
-                'text_left': total_left_format,
-            },
-            'region': {
-                'number': region_total_number_format,
-                'currency': region_total_currency_format,
-                'percent': region_total_percent_format,
-                'text': region_total_format,
-                'text_left': region_total_left_format,
-            },
-            'india': {
-                'number': india_total_number_format,
-                'currency': india_total_currency_format,
-                'percent': india_total_percent_format,
-                'text': india_total_format,
-                'text_left': india_total_left_format,
-            },
-        }
-
-        sheet_name = self.report_type.upper()
+    def _write_sheet_to_workbook(self, workbook, sheet_name, clinics,
+                                 hierarchy, source_map, all_keys,
+                                 formats, rtype):
         ws = workbook.add_worksheet(sheet_name)
         ws.set_zoom(70)
 
@@ -1428,6 +887,22 @@ class CdtJourneyReportWizard(models.TransientModel):
         HEADER_ROW_PARENT = 1
         HEADER_ROW_CHILD  = 2
         DATA_START_ROW    = 3
+
+        base_header_format   = formats['base_header']
+        parent_header_format = formats['parent_header']
+        overall_header_format = formats['overall_header']
+        child_header_format  = formats['child_header']
+        cancel_header_format = formats['cancel_header']
+        text_format          = formats['text']
+        text_left_format     = formats['text_left']
+        am_header_format     = formats['am_header']
+        date_format          = formats['date']
+        total_format         = formats['total']['text']
+        total_left_format    = formats['total']['text_left']
+        region_total_format  = formats['region']['text']
+        region_total_left_format = formats['region']['text_left']
+        india_total_format   = formats['india']['text']
+        india_total_left_format = formats['india']['text_left']
 
         base_headers = [
             ('Store Name', 30),
@@ -1445,11 +920,7 @@ class CdtJourneyReportWizard(models.TransientModel):
                            h, base_header_format)
             ws.set_column(i, i, w)
 
-        # -----------------------------------------------------------------
-        # METRIC GROUPS
-        # -----------------------------------------------------------------
         METRIC_GROUPS = [
-            # HA Funnel
             ('TOTAL # DIAGNOSTIC APPTS',                 'da',       'number'),
             ('TOTAL # HEARING TEST BOOKED',              'htb',      'number'),
             ('TOTAL # HEARING TEST ATTENDED',            'hta',      'number'),
@@ -1469,40 +940,28 @@ class CdtJourneyReportWizard(models.TransientModel):
 
             ('MRP (AUDIOLOGY DIAGNOSTICS)',              'mrpgh',    'currency'),
             ('DISCOUNT (AUDIOLOGY DIAGNOSTICS)',         'discgh',   'currency'),
-            ('GROSS REVENUE (AUDIOLOGY DIAGNOSTICS)',              'dgha',     'currency'),
+            ('GROSS REVENUE (AUDIOLOGY DIAGNOSTICS)',    'dgha',     'currency'),
 
-            # Speech
             ('TOTAL # SPEECH APPT BOOKED',               'sphb',     'number'),
             ('TOTAL # SPEECH APPT ATTENDED',             'spha',     'number'),
             ('TOTAL # THERAPY ENROLLS',                  'ther',     'number'),
-            # ('MRP (SPEECH)',                             'mrpsp',    'currency'),
-            # ('DISCOUNT (SPEECH)',                        'discsp',   'currency'),
-            # ('GROSS REVENUE (SPEECH)',                   'sgr',      'currency'),
 
             ('MRP (SPEECH - Assessment +Therapy)',       'mrpgp',    'currency'),
             ('DISCOUNT (SPEECH - Assessment +Therapy)',  'discgp',   'currency'),
             ('GROSS REVENUE (SPEECH - Assessment +Therapy)', 'dgsp', 'currency'),
 
-            # Sleep
             ('TOTAL # SLEEP APPT BOOKED',                'slpb',     'number'),
             ('TOTAL # SLEEP APPT ATTENDED',              'slpa',     'number'),
             ('TOTAL # CONVERSION (Rx) PAP',              'pap',      'number'),
 
-
-            # ('MRP (SLEEP)',                              'mrpsl',    'currency'),
-            # ('DISCOUNT (SLEEP)',                         'discsl',   'currency'),
-            # ('GROSS REVENUE (SLEEP)',                    'slgr',     'currency'),
-
             ('MRP (SLEEP TEST + PAP RENTAL+PAP SALE)',                'mrpgl',    'currency'),
-            ('DISCOUNT (SLEEP SLEEP TEST + PAP RENTAL+PAP SALE)',           'discgl',   'currency'),
-            ('GROSS REVENUE (SLEEP SLEEP TEST + PAP RENTAL+PAP SALE)',      'dgsl',     'currency'),
+            ('DISCOUNT (SLEEP SLEEP TEST + PAP RENTAL+PAP SALE)',     'discgl',   'currency'),
+            ('GROSS REVENUE (SLEEP SLEEP TEST + PAP RENTAL+PAP SALE)', 'dgsl',    'currency'),
 
-            # Net Revenue Rollups
             ('TOTAL NET REVENUE (DEVICE/THERAPY)',       'nr_dev',   'currency'),
             ('TOTAL NET REVENUE (DIAGNOSTICS)',          'nr_diag',  'currency'),
             ('TOTAL NET REVENUE ALL SERVICES',           'nr_all',   'currency'),
 
-            # Standalone Cancellation columns (negative return order amounts)
             ('Cancellation HA',                          'can_ha',   'currency'),
             ('Cancellation PAP',                         'can_pap',  'currency'),
         ]
@@ -1515,9 +974,7 @@ class CdtJourneyReportWizard(models.TransientModel):
             is_single = prefix in self.SINGLE_COLUMN_PREFIXES
 
             if is_single:
-                # Row 0: metric name
                 ws.write(HEADER_ROW_METRIC, start_col, metric_name, cancel_header_format)
-                # Row 1: OVERALL
                 ws.merge_range(HEADER_ROW_PARENT, start_col,
                                HEADER_ROW_CHILD,  start_col,
                                'OVERALL', overall_header_format)
@@ -1533,10 +990,7 @@ class CdtJourneyReportWizard(models.TransientModel):
                 col = start_col + 1
                 continue
 
-            # --- Multi-column metric (sources + OVERALL) ---
             parent_span_start = col
-
-            # Row 1: parent block headers in fixed order
             for parent in hierarchy:
                 valid_children = [c for c in parent['children'] if c['key'] in all_keys]
                 if not valid_children:
@@ -1555,7 +1009,6 @@ class CdtJourneyReportWizard(models.TransientModel):
                            'OVERALL', overall_header_format)
             ws.set_column(overall_col, overall_col, 12)
 
-            # Row 2: child headers
             child_col = start_col
             child_col_map = {}
             for parent in hierarchy:
@@ -1567,7 +1020,6 @@ class CdtJourneyReportWizard(models.TransientModel):
                     child_col_map[child['key']] = child_col
                     child_col += 1
 
-            # Row 0: metric name
             ws.merge_range(HEADER_ROW_METRIC, start_col,
                            HEADER_ROW_METRIC, overall_col,
                            metric_name, base_header_format)
@@ -1595,9 +1047,6 @@ class CdtJourneyReportWizard(models.TransientModel):
 
         total_cols = col + 2
 
-        # -----------------------------------------------------------------
-        # OVERALL MAP
-        # -----------------------------------------------------------------
         overall_map = {
             'da':     'diag_appts',
             'htb':    'ht_booked',
@@ -1655,9 +1104,6 @@ class CdtJourneyReportWizard(models.TransientModel):
                 for p in self.RATIO_PREFIXES
             )
 
-        # -----------------------------------------------------------------
-        # WRITE DATA
-        # -----------------------------------------------------------------
         row = DATA_START_ROW
         am_groups = {}
         for clinic in clinics:
@@ -1714,7 +1160,6 @@ class CdtJourneyReportWizard(models.TransientModel):
                 ws.write(row, closed_date_col, '', date_format)
                 row += 1
 
-            # AM total row
             self._recalc_derived(am_metrics, all_keys)
             ws.write(row, 0, f'{am_name} Total', total_left_format)
             for i in range(1, 9):
@@ -1735,7 +1180,6 @@ class CdtJourneyReportWizard(models.TransientModel):
                 if k in region_overall[region_name]:
                     region_overall[region_name][k] += v
 
-        # Region totals
         row += 1
         ws.merge_range(row, 0, row, total_cols - 1, 'REGION TOTALS', parent_header_format)
         row += 1
@@ -1750,7 +1194,6 @@ class CdtJourneyReportWizard(models.TransientModel):
             ws.write(row, closed_date_col, '', region_total_format)
             row += 1
 
-        # India total
         row += 1
         ws.merge_range(row, 0, row, total_cols - 1, 'INDIA TOTAL', parent_header_format)
         row += 1
@@ -1762,6 +1205,30 @@ class CdtJourneyReportWizard(models.TransientModel):
                                   overall_map, 'india', formats)
 
         ws.freeze_panes(DATA_START_ROW, 9)
+
+    # =====================================================================
+    # EXISTING SINGLE REPORT GENERATION
+    # =====================================================================
+    def _generate_excel_report(self):
+        clinics = self._get_clinics()
+        if not clinics:
+            raise ValidationError(_('No clinics found.'))
+
+        hierarchy = self._get_source_hierarchy()
+        source_map, all_keys = self._build_source_map(hierarchy)
+        if not all_keys:
+            raise ValidationError(
+                _('No custom source children found. Please configure Source Hierarchy.')
+            )
+
+        output = io.BytesIO()
+        workbook = xlsxwriter.Workbook(output, {'in_memory': True})
+        formats = self._build_excel_formats(workbook)
+
+        self._write_sheet_to_workbook(
+            workbook, self.report_type.upper(), clinics, hierarchy,
+            source_map, all_keys, formats, self.report_type
+        )
         workbook.close()
 
         file_data = output.getvalue()
@@ -1783,6 +1250,100 @@ class CdtJourneyReportWizard(models.TransientModel):
             'url': f'/web/content/{attachment.id}?download=true',
             'target': 'new'
         }
+
+    # =====================================================================
+    # NEW: ALL REPORT TYPES IN ONE WORKBOOK + EMAIL
+    # =====================================================================
+    def action_generate_all_reports_and_email(self):
+        self.ensure_one()
+
+        all_types = [
+            ('ytd', 'YTD'),
+            ('mtd', 'MTD'),
+            ('wtd', 'WTD'),
+            ('yday', 'YDAY'),
+            ('custom', 'CUSTOM'),
+        ]
+
+        clinics = self._get_clinics()
+        if not clinics:
+            raise ValidationError(_('No clinics found.'))
+
+        hierarchy = self._get_source_hierarchy()
+        source_map, all_keys = self._build_source_map(hierarchy)
+        if not all_keys:
+            raise ValidationError(
+                _('No custom source children found. Please configure Source Hierarchy.')
+            )
+
+        output = io.BytesIO()
+        workbook = xlsxwriter.Workbook(output, {'in_memory': True})
+        formats = self._build_excel_formats(workbook)
+
+        original_from, original_to = self.date_from, self.date_to
+
+        for rtype, sheet_name in all_types:
+            d_from, d_to = self._compute_date_range_for_type(
+                rtype,
+                custom_from=original_from if rtype == 'custom' else None,
+                custom_to=original_to if rtype == 'custom' else None,
+            )
+            if rtype == 'custom' and (not d_from or not d_to):
+                continue
+            if not d_from or not d_to or d_from > d_to:
+                continue
+
+            self.date_from, self.date_to = d_from, d_to
+            self._write_sheet_to_workbook(
+                workbook, sheet_name, clinics, hierarchy,
+                source_map, all_keys, formats, rtype
+            )
+
+        self.date_from, self.date_to = original_from, original_to
+
+        workbook.close()
+        file_data = output.getvalue()
+        today = fields.Date.today()
+        file_name = f"{self.file_name}_ALL_REPORTS_{today.strftime('%Y%m%d')}.xlsx"
+        file_data_base64 = base64.b64encode(file_data)
+
+        attachment = self.env['ir.attachment'].create({
+            'name': file_name,
+            'type': 'binary',
+            'datas': file_data_base64,
+            'mimetype': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'res_model': 'cdt.journey.report.wizard',
+            'res_id': self.id,
+        })
+
+        self._send_report_email(attachment, file_name)
+
+        return {
+            'type': 'ir.actions.act_url',
+            'url': f'/web/content/{attachment.id}?download=true',
+            'target': 'new',
+        }
+
+    def _send_report_email(self, attachment, file_name):
+        emails = [
+            'head1@example.com',
+            'head2@example.com',
+            'manager@example.com',
+        ]
+        subject = f"CDT Journey Report - {file_name}"
+        body = (
+            "<p>Hello,</p>"
+            "<p>Please find attached the consolidated CDT Journey Report "
+            "containing all report types (YTD, MTD, WTD, Yesterday, Custom).</p>"
+            "<p>Regards,<br/>Odoo System</p>"
+        )
+        mail = self.env['mail.mail'].create({
+            'subject': subject,
+            'body_html': body,
+            'email_to': ','.join(emails),
+            'attachment_ids': [(4, attachment.id)],
+        })
+        mail.send()
 
     # =====================================================================
     # HELPERS
