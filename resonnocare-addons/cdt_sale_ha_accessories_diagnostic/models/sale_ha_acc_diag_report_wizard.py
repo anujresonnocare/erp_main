@@ -120,7 +120,7 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
         """
         if not line.product_id:
             return 'Other'
-            
+
         item_type = self._get_item_type(line.product_id)
         if item_type == 'ha':
             return 'HA'
@@ -128,7 +128,7 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
             return 'Diagnostic'
         if line.product_id.type == 'service':
             return 'Diagnostic'
-            
+
         # Anything else is treated as an Accessory
         return 'Accessory'
 
@@ -231,7 +231,7 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
                 continue
 
             category = self._product_category(line)
-            
+
             # Strict category checking based on the appointment type
             if category not in ('HA', 'Accessory', 'Diagnostic'):
                 continue
@@ -323,18 +323,18 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
             sale_order = appt.sale_order_id or appt.parent_appointment_id.sale_order_id
             if not sale_order:
                 continue
-            
+
             if appt.fitting_appointment_ids:
                 completed_fittings = appt.fitting_appointment_ids.filtered(
                     lambda f: f.status == 'completed'
                 )
                 if completed_fittings:
                     continue
-                    
+
             status_text = f"Device Sale ({appt.status.title()})"
             if appt.scm_order_id:
                 status_text = 'Fitting Pending'
-                
+
             base = {
                 'date': appt.appointment_date,
                 'clinic': appt.clinic_id,
@@ -662,9 +662,9 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
 
         def write_end_summary_table(entries):
             """
-            Final table:
-              - ASM-wise totals
-              - Region-wise totals
+            Final summary table:
+              - Region header row (with region totals)
+                - ASM rows nested under that region
               - India total
             """
             nonlocal row
@@ -696,30 +696,33 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
             worksheet.write(row, 4, 'Gross Sale (Rs.)', report_summary_header_format)
             row += 1
 
-            # ASM-wise totals
-            asm_totals = {}
+            # Build nested structure: region -> asm -> entries
+            region_asm = {}
             for r in entries:
                 clinic = r.get('clinic')
+                region = (clinic.region if clinic and clinic.region
+                          else 'Unassigned Region')
                 asm = (clinic.area_manager_id.name
                        if clinic and clinic.area_manager_id else 'Unassigned ASM')
-                asm_totals.setdefault(asm, []).append(r)
+                region_asm.setdefault(region, {}).setdefault(asm, []).append(r)
 
-            for asm in sorted(asm_totals.keys()):
-                vals = _calc(asm_totals[asm])
-                _write_row(f'ASM: {asm}', vals,
-                           report_summary_text_asm, report_summary_asm_format)
+            # Write Region -> ASM rows (ASMs grouped under their Region)
+            for region in sorted(region_asm.keys()):
+                region_entries = []
+                for asm_entries in region_asm[region].values():
+                    region_entries.extend(asm_entries)
 
-            # Region-wise totals
-            region_totals = {}
-            for r in entries:
-                clinic = r.get('clinic')
-                region = (clinic.region if clinic and clinic.region else 'Unassigned Region')
-                region_totals.setdefault(region, []).append(r)
-
-            for region in sorted(region_totals.keys()):
-                vals = _calc(region_totals[region])
-                _write_row(f'REGION: {region}', vals,
+                # Region header row (region totals)
+                region_vals = _calc(region_entries)
+                _write_row(f'REGION: {region}', region_vals,
                            report_summary_text_region, report_summary_region_format)
+
+                # ASM rows under this region (indented)
+                for asm in sorted(region_asm[region].keys()):
+                    asm_entries = region_asm[region][asm]
+                    vals = _calc(asm_entries)
+                    _write_row(f'    ASM: {asm}', vals,
+                               report_summary_text_asm, report_summary_asm_format)
 
             # India total
             india_vals = _calc(entries)
@@ -743,13 +746,11 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
 
             for asm, clinics in asms.items():
                 asm_rows_all = []
-                # Removed: AREA SALES MANAGER header line
 
                 for clinic_key, cdata in clinics.items():
                     clinic = cdata['clinic']
                     entries = cdata['rows']
                     clinic_name = clinic.name if clinic else 'No Clinic'
-                    # Removed: CLINIC header line
 
                     entries.sort(key=lambda e: (type_order.get(e['entry_type'], 9),
                                                 e['date'] or self.date_from))
@@ -769,7 +770,7 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
 
         write_total('GRAND TOTAL', all_rows, grand_total_format)
 
-        # End summary table: ASM totals -> Region totals -> India total
+        # End summary table: Region -> ASM nested, then India total
         write_end_summary_table(all_rows)
 
         workbook.close()
