@@ -496,6 +496,14 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
             'bold': True, 'bg_color': '#000000', 'font_color': 'white',
             'border': 1, 'num_format': '#,##0.00', 'font_size': 12,
         })
+        report_summary_title_format = workbook.add_format({
+            'bold': True, 'font_size': 12, 'bg_color': '#4472C4',
+            'font_color': 'white', 'border': 1, 'align': 'left',
+        })
+        report_summary_format = workbook.add_format({
+            'bold': True, 'bg_color': '#D9E1F2', 'border': 1,
+            'num_format': '#,##0.00', 'font_size': 11,
+        })
         title_format = workbook.add_format({
             'bold': True, 'font_size': 14, 'align': 'center', 'valign': 'vcenter',
         })
@@ -629,6 +637,29 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
                     worksheet.write_blank(row, c, None, summary_format)
                 row += 1
 
+        def write_report_summary(entries):
+            """Final summary of all totals at the end of the report."""
+            nonlocal row
+            worksheet.merge_range(row, 0, row, len(headers) - 1,
+                                  'REPORT SUMMARY', report_summary_title_format)
+            row += 1
+            total_entries = entries
+            qty = sum(e['quantity'] or 0 for e in total_entries)
+            gross = sum(e['gross_mrp'] or 0 for e in total_entries)
+            disc = sum(e['discount_amt'] or 0 for e in total_entries)
+            sale = sum(e['sale'] or 0 for e in total_entries)
+            worksheet.merge_range(row, 0, row, 13, 'ALL ENTRIES TOTAL', report_summary_format)
+            worksheet.write(row, 14, 'TOTAL', report_summary_format)
+            worksheet.write(row, 15, qty, report_summary_format)
+            worksheet.write(row, 16, '', report_summary_format)
+            worksheet.write(row, 17, gross, report_summary_format)
+            worksheet.write(row, 18, '', report_summary_format)
+            worksheet.write(row, 19, disc, report_summary_format)
+            worksheet.write(row, 20, sale, report_summary_format)
+            for c in range(21, len(headers)):
+                worksheet.write_blank(row, c, None, report_summary_format)
+            row += 1
+
         type_order = {
             'Fitting': 0,
             'Device Sale': 1,
@@ -669,6 +700,9 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
             write_total(f'REGION TOTAL - {region_name}', region_rows_all, region_total_format)
 
         write_total('GRAND TOTAL', all_rows, grand_total_format)
+
+        # Final summary of all totals at the end (excluding pending/fitting/cancel split)
+        write_report_summary(all_rows)
 
         workbook.close()
 
