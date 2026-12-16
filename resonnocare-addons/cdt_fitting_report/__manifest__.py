@@ -21,6 +21,7 @@
         'security/ir.model.access.csv',
         'views/cdt_fitting_report_wizard_view.xml',
         'views/menu_views.xml',
+        'data/report_data.xml',
     ],
     'demo': [],
     'installable': True,
