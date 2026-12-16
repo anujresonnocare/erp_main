@@ -18,7 +18,7 @@
     "license": "LGPL-3",
 
     "depends": [
-        "base", "resonnocare_clinic", "resonnocare_base"
+        "base", "resonnocare_clinic", "resonnocare_base", "resonnocare_appointment"
     ],
 
     "data": [
