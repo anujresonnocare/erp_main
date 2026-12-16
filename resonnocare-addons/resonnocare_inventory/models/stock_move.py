@@ -48,10 +48,23 @@ class StockMove(models.Model):
         string="Charger",
     )    
 
+
     cros = fields.Many2one(
         "product.product",
         string="CROS",
     )    
+
+    discount_fixed_amount = fields.Float(string="Discount Fixed Amount")
+
+    sub_total = fields.Float(string="Subtotal", compute="_compute_subtotal", store=True)
+
+    @api.depends("product_uom_qty", "price_unit", "discount_fixed_amount")
+    def _compute_subtotal(self):
+        for move in self:
+            if move.product_id.product_tmpl_id.is_binaural:
+                move.sub_total = ( move.list_price - move.discount_fixed_amount)
+            else:
+                move.sub_total = (move.product_uom_qty * move.price_unit) - move.discount_fixed_amount
 
 
     @api.depends("product_id", "product_uom_qty", "location_id", "state")

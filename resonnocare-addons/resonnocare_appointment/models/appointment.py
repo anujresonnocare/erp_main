@@ -1081,6 +1081,12 @@ class ResonnocareAppointment(models.Model):
             if row.get("is_charger_row"):
                 description += " [Charger]"
 
+            discount_by_product = {}
+            if self.sale_order_id:
+                for sol in self.sale_order_id.order_line:
+                    if sol.product_id:
+                        discount_by_product[sol.product_id.id] = sol.discount_fixed
+                        
             move_val = {
                 "name": description,
                 "product_id": product.id,
@@ -1094,7 +1100,8 @@ class ResonnocareAppointment(models.Model):
                 "is_left_ear": row["is_left_ear"],
                 "is_right_ear": row["is_right_ear"],
                 "charger_id": row["charger"].id if row["charger"] else False,
-                "cros" : row["cros"].id if row["cros"] else False 
+                "cros" : row["cros"].id if row["cros"] else False ,
+                "discount_fixed_amount": discount_by_product.get(product.id, 0.0),
             }
 
             # Serial only on the device row (not the charger row)
@@ -1106,7 +1113,7 @@ class ResonnocareAppointment(models.Model):
         supply_picking = self.env["stock.picking"].create({
             "picking_type_id": clinic.picking_type.id,
             'supply_clinic_id' : clinic.id,
-            'sale_order':self.scm_order_id.id,
+            'sale_order':self.sale_order_id.id,
             # "location_id": source_location.id,
             "partner_id": self.patient_id.id,
             # "location_dest_id": destination_location.id,

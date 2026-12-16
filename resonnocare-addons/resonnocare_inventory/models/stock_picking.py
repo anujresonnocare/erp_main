@@ -69,6 +69,8 @@ class StockPicking(models.Model):
         readonly=True,
         index=True,
     )
+
+
     stn_acknowledged_by_id = fields.Many2one(
         "res.users",
         string="GRN Acknowledged By",
@@ -86,14 +88,10 @@ class StockPicking(models.Model):
     supply_clinic_id = fields.Many2one(
         "resonnocare.clinic",
         string="Clinic",
-        compute="_compute_supply_clinic_id",
-        store=True,
         index=True,
     )
     is_clinic_supply = fields.Boolean(
         string="Clinic Supply",
-        compute="_compute_supply_clinic_id",
-        store=True,
         index=True,
     )
     supply_warehouse_id = fields.Many2one(

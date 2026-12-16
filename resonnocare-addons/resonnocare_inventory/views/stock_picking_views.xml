@@ -108,9 +108,9 @@
         </xpath>
 
             <xpath expr="//field[@name='origin']" position="after">
-            <field name="sale_order"/>
+            <!-- <field name="sale_order"/> -->
                 <field name="is_clinic_supply" invisible="1"/>
-                <field name="supply_clinic_id" readonly="1"/>
+                <field name="supply_clinic_id"/>
                 <field name="supply_warehouse_id" readonly="1"/>
                 <field name="stn_number" readonly="1"/>
                 <field name="stn_acknowledged_by_id" readonly="1"/>
