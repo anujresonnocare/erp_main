@@ -1,18 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <odoo>
-    <data>
-
-        <record id="ir_cron_send_cdt_journey_report" model="ir.cron">
-            <field name="name">Send CDT Journey Report (4 Sheets Excel)</field>
-            <field name="model_id" ref="model_cdt_journey_report_wizard"/>
-            <field name="state">code</field>
-            <field name="code">action = model.action_generate_all_reports_and_email()</field>
-            <field name="interval_number">1</field>
-            <field name="interval_type">days</field>
-            <field name="numbercall">-1</field>
-            <field name="doall" eval="False"/>
-            <field name="active" eval="True"/>
-        </record>
-
-    </data>
+    <record id="ir_cron_send_cdt_journey_report" model="ir.cron">
+        <field name="name">Send CDT Journey Report (4 Sheets Excel)</field>
+        <field name="model_id" ref="model_cdt_journey_report_wizard"/>
+        <field name="state">code</field>
+        <field name="code">model.action_generate_all_reports_and_email()</field>
+        <field name="user_id" ref="base.user_root"/>
+        <field name="interval_number">1</field>
+        <field name="interval_type">days</field>
+        <field name="nextcall" eval="(DateTime.now().replace(hour=8, minute=0, second=0, microsecond=0) + timedelta(days=1)).strftime('%Y-%m-%d %H:%M:%S')"/>
+    </record>
 </odoo>
