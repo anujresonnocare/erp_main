@@ -758,6 +758,230 @@ class CdtJourneyReportWizard(models.TransientModel):
 
 
 
+    def _write_sheet_to_workbook(self, workbook, sheet_name, clinics,
+                                    hierarchy, source_map, all_keys,
+                                    formats, rtype):
+        ws = workbook.add_worksheet(sheet_name)
+        ws.set_zoom(70)
+
+        HEADER_ROW_METRIC = 0
+        HEADER_ROW_PARENT = 1
+        HEADER_ROW_CHILD  = 2
+        DATA_START_ROW    = 3
+
+        base_header_format     = formats['base_header']
+        parent_header_format   = formats['parent_header']
+        overall_header_format  = formats['overall_header']
+        child_header_format    = formats['child_header']
+        cancel_header_format   = formats['cancel_header']
+        text_format            = formats['text']
+        text_left_format       = formats['text_left']
+        number_format          = formats['number']
+        currency_format        = formats['currency']
+        percent_format         = formats['percent']
+        am_header_format       = formats['am_header']
+        date_format            = formats['date']
+        total_format           = formats['total']['text']
+        total_left_format      = formats['total']['text_left']
+        region_total_format    = formats['region']['text']
+        region_total_left_format = formats['region']['text_left']
+        india_total_format     = formats['india']['text']
+        india_total_left_format = formats['india']['text_left']
+
+        base_headers = [
+            ('Store Name', 30),
+            ('StoreCode', 10),
+            ('City', 14),
+            ('State', 14),
+            ('Area Manager', 14),
+            ('Region', 10),
+            ('Clinic Type', 10),
+            ('Opening Date', 12),
+            ('Store Version', 14),
+        ]
+        for i, (h, w) in enumerate(base_headers):
+            ws.merge_range(HEADER_ROW_METRIC, i, HEADER_ROW_CHILD, i,
+                            h, base_header_format)
+            ws.set_column(i, i, w)
+
+        METRIC_GROUPS = [
+            ('TOTAL # DIAGNOSTIC APPTS',                 'da',       'number'),
+            ('TOTAL # HEARING TEST BOOKED',              'htb',      'number'),
+            ('TOTAL # HEARING TEST ATTENDED',            'hta',      'number'),
+            ('NET ATTENDANCE %',                         'na_pct',   'percent'),
+            ('TOTAL # HEARING LOSS',                     'hl',       'number'),
+            ('HEARING TEST OPPORTUNITY % (HL)',          'hl_pct',   'percent'),
+            ('# CONVERSIONS (Rx) (HA)',                  'cp',       'number'),
+            ('CONVERSION RATE %',                        'conv_pct', 'percent'),
+            ('# BINAURAL (Rx)',                          'bin',      'number'),
+            ('BINAURAL RATE %',                          'bin_pct',  'percent'),
+            ('HA UNITS',                                 'ha',       'number'),
+            ('ASP',                                      'asp',      'currency'),
+            ('MRP (HA)',                                 'mrp',      'currency'),
+            ('DISCOUNT (HA)',                            'disc',     'currency'),
+            ('GROSS REVENUE (HA)',                       'gr',       'currency'),
+            ('FITTING REVENUE (HA)',                     'fit',      'currency'),
+
+            ('MRP (AUDIOLOGY DIAGNOSTICS)',              'mrpgh',    'currency'),
+            ('DISCOUNT (AUDIOLOGY DIAGNOSTICS)',         'discgh',   'currency'),
+            ('GROSS REVENUE (AUDIOLOGY DIAGNOSTICS)',    'dgha',     'currency'),
+
+            ('TOTAL # SPEECH APPT BOOKED',               'sphb',     'number'),
+            ('TOTAL # SPEECH APPT ATTENDED',             'spha',     'number'),
+            ('TOTAL # THERAPY ENROLLS',                  'ther',     'number'),
+
+            ('MRP (SPEECH - Assessment +Therapy)',       'mrpgp',    'currency'),
+            ('DISCOUNT (SPEECH - Assessment +Therapy)',  'discgp',   'currency'),
+            ('GROSS REVENUE (SPEECH - Assessment +Therapy)', 'dgsp', 'currency'),
+
+            ('TOTAL # SLEEP APPT BOOKED',                'slpb',     'number'),
+            ('TOTAL # SLEEP APPT ATTENDED',              'slpa',     'number'),
+            ('TOTAL # CONVERSION (Rx) PAP',              'pap',      'number'),
+
+            ('MRP (SLEEP TEST + PAP RENTAL+PAP SALE)',                'mrpgl',    'currency'),
+            ('DISCOUNT (SLEEP SLEEP TEST + PAP RENTAL+PAP SALE)',     'discgl',   'currency'),
+            ('GROSS REVENUE (SLEEP SLEEP TEST + PAP RENTAL+PAP SALE)', 'dgsl',    'currency'),
+
+            ('TOTAL NET REVENUE (DEVICE/THERAPY)',       'nr_dev',   'currency'),
+            ('TOTAL NET REVENUE (DIAGNOSTICS)',          'nr_diag',  'currency'),
+            ('TOTAL NET REVENUE ALL SERVICES',           'nr_all',   'currency'),
+
+            ('Cancellation HA',                          'can_ha',   'currency'),
+            ('Cancellation PAP',                         'can_pap',  'currency'),
+        ]
+
+        col = 9
+        metric_start_cols = {}
+
+        for metric_name, prefix, fmt_type in METRIC_GROUPS:
+            start_col = col
+            is_single = prefix in self.SINGLE_COLUMN_PREFIXES
+
+            if is_single:
+                ws.write(HEADER_ROW_METRIC, start_col, metric_name, cancel_header_format)
+                ws.merge_range(HEADER_ROW_PARENT, start_col,
+                                HEADER_ROW_CHILD,  start_col,
+                                'OVERALL', overall_header_format)
+                ws.set_column(start_col, start_col, 16)
+
+                metric_start_cols[prefix] = {
+                    'start': start_col,
+                    'overall': start_col,
+                    'children': {},
+                    'fmt_type': fmt_type,
+                    'single': True,
+                }
+                col = start_col + 1
+                continue
+
+            parent_span_start = col
+
+            for parent in hierarchy:
+                valid_children = [c for c in parent['children'] if c['key'] in all_keys]
+                if not valid_children:
+                    continue
+                span = len(valid_children)
+                ws.merge_range(
+                    HEADER_ROW_PARENT, parent_span_start,
+                    HEADER_ROW_PARENT, parent_span_start + span - 1,
+                    parent['block_label'], parent_header_format
+                )
+                parent_span_start += span
+
+            overall_col = parent_span_start
+            ws.merge_range(HEADER_ROW_PARENT, overall_col,
+                            HEADER_ROW_CHILD,  overall_col,
+                            'OVERALL', overall_header_format)
+            ws.set_column(overall_col, overall_col, 12)
+
+            child_col = start_col
+            child_col_map = {}
+            for parent in hierarchy:
+                for child in parent['children']:
+                    if child['key'] not in all_keys:
+                        continue
+                    ws.write(HEADER_ROW_CHILD, child_col, child['name'], child_header_format)
+                    ws.set_column(child_col, child_col, 11)
+                    child_col_map[child['key']] = child_col
+                    child_col += 1
+
+            ws.merge_range(HEADER_ROW_METRIC, start_col,
+                            HEADER_ROW_METRIC, overall_col,
+                            metric_name, base_header_format)
+
+            metric_start_cols[prefix] = {
+                'start': start_col,
+                'overall': overall_col,
+                'children': child_col_map,
+                'fmt_type': fmt_type,
+                'single': False,
+            }
+            col = overall_col + 1
+
+        opening_date_col = col
+        ws.merge_range(HEADER_ROW_METRIC, opening_date_col,
+                        HEADER_ROW_CHILD,  opening_date_col,
+                        'Opening Date', base_header_format)
+        ws.set_column(opening_date_col, opening_date_col, 12)
+
+        closed_date_col = col + 1
+        ws.merge_range(HEADER_ROW_METRIC, closed_date_col,
+                        HEADER_ROW_CHILD,  closed_date_col,
+                        'Closed Date', base_header_format)
+        ws.set_column(closed_date_col, closed_date_col, 12)
+
+        total_cols = col + 2
+
+        overall_map = {
+            'da':     'diag_appts',
+            'htb':    'ht_booked',
+            'hta':    'ht_attended',
+            'hl':     'hearing_loss',
+            'cp':     'conversions_ha',
+            'bin':    'binaural',
+            'ha':     'ha_units',
+            'asp':    'asp',
+            'na_pct':   'na_pct',
+            'hl_pct':   'hl_pct',
+            'conv_pct': 'conv_pct',
+            'bin_pct':  'bin_pct',
+
+            'mrp':    'mrp_ha',
+            'disc':   'disc_rev_ha',
+            'gr':     'gross_rev_ha',
+            'fit':    'fitt_rev_ha',
+
+            'sphb':   'speech_booked',
+            'spha':   'speech_attended',
+            'ther':   'therapy_enrolls',
+            'mrpsp':  'mrp_speech',
+            'discsp': 'disc_rev_speech',
+            'sgr':    'gross_rev_speech',
+
+            'slpb':   'sleep_booked',
+            'slpa':   'sleep_attended',
+            'pap':    'pap_conversions',
+            'mrpsl':  'mrp_sleep',
+            'discsl': 'disc_rev_sleep',
+            'slgr':   'gross_rev_sleep',
+
+            'mrpgh':  'mrp_diag_ha',
+            'discgh': 'disc_rev_diag_ha',
+            'dgha':   'gross_rev_diag_ha',
+            'mrpgp':  'mrp_diag_speech',
+            'discgp': 'disc_rev_diag_speech',
+            'dgsp':   'gross_rev_diag_speech',
+            'mrpgl':  'mrp_diag_sleep',
+            'discgl': 'disc_rev_diag_sleep',
+            'dgsl':   'gross_rev_diag_sleep',
+
+            'nr_dev':  'net_rev_device',
+            'nr_diag': 'net_rev_diag',
+            'nr_all':  'net_rev_all',
+
+            'can_ha':  'cancellation_ha',
+            'can_pap': 'cancellation_pap',
+        }
 
 
     # =====================================================================
