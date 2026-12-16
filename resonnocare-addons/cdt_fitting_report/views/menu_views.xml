@@ -13,10 +13,4 @@
               action="action_cdt_fitting_report_wizard" 
               sequence="10"/>
 
-    <!-- View Generated Reports Menu -->
-    <menuitem id="menu_cdt_fitting_report_data" 
-              name="Fitting Report Data" 
-              parent="menu_cdt_fitting_report_root" 
-              action="action_cdt_fitting_report" 
-              sequence="20"/>
 </odoo>
