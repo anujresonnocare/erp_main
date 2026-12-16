@@ -500,9 +500,32 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
             'bold': True, 'font_size': 12, 'bg_color': '#4472C4',
             'font_color': 'white', 'border': 1, 'align': 'left',
         })
-        report_summary_format = workbook.add_format({
+        report_summary_header_format = workbook.add_format({
             'bold': True, 'bg_color': '#D9E1F2', 'border': 1,
-            'num_format': '#,##0.00', 'font_size': 11,
+            'font_size': 10, 'align': 'center', 'text_wrap': True,
+        })
+        report_summary_asm_format = workbook.add_format({
+            'bold': True, 'bg_color': '#FFD966', 'border': 1,
+            'num_format': '#,##0.00', 'font_size': 10,
+        })
+        report_summary_region_format = workbook.add_format({
+            'bold': True, 'bg_color': '#ED7D31', 'font_color': 'white',
+            'border': 1, 'num_format': '#,##0.00', 'font_size': 10,
+        })
+        report_summary_india_format = workbook.add_format({
+            'bold': True, 'bg_color': '#000000', 'font_color': 'white',
+            'border': 1, 'num_format': '#,##0.00', 'font_size': 11,
+        })
+        report_summary_text_asm = workbook.add_format({
+            'bold': True, 'bg_color': '#FFD966', 'border': 1, 'font_size': 10,
+        })
+        report_summary_text_region = workbook.add_format({
+            'bold': True, 'bg_color': '#ED7D31', 'font_color': 'white',
+            'border': 1, 'font_size': 10,
+        })
+        report_summary_text_india = workbook.add_format({
+            'bold': True, 'bg_color': '#000000', 'font_color': 'white',
+            'border': 1, 'font_size': 11,
         })
         title_format = workbook.add_format({
             'bold': True, 'font_size': 14, 'align': 'center', 'valign': 'vcenter',
@@ -637,28 +660,73 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
                     worksheet.write_blank(row, c, None, summary_format)
                 row += 1
 
-        def write_report_summary(entries):
-            """Final summary of all totals at the end of the report."""
+        def write_end_summary_table(entries):
+            """
+            Final table:
+              - ASM-wise totals
+              - Region-wise totals
+              - India total
+            """
             nonlocal row
-            worksheet.merge_range(row, 0, row, len(headers) - 1,
-                                  'REPORT SUMMARY', report_summary_title_format)
+
+            # Helper to write a row of 4 numeric totals in columns 1..4
+            def _write_row(label, vals, label_fmt, num_fmt):
+                nonlocal row
+                worksheet.write(row, 0, label, label_fmt)
+                for i, v in enumerate(vals):
+                    worksheet.write(row, 1 + i, v, num_fmt)
+                row += 1
+
+            def _calc(ents):
+                qty = sum(e['quantity'] or 0 for e in ents)
+                gross = sum(e['gross_mrp'] or 0 for e in ents)
+                disc = sum(e['discount_amt'] or 0 for e in ents)
+                sale = sum(e['sale'] or 0 for e in ents)
+                return [qty, gross, disc, sale]
+
+            # Title row
+            worksheet.merge_range(row, 0, row, 4, 'SUMMARY', report_summary_title_format)
             row += 1
-            total_entries = entries
-            qty = sum(e['quantity'] or 0 for e in total_entries)
-            gross = sum(e['gross_mrp'] or 0 for e in total_entries)
-            disc = sum(e['discount_amt'] or 0 for e in total_entries)
-            sale = sum(e['sale'] or 0 for e in total_entries)
-            worksheet.merge_range(row, 0, row, 13, 'ALL ENTRIES TOTAL', report_summary_format)
-            worksheet.write(row, 14, 'TOTAL', report_summary_format)
-            worksheet.write(row, 15, qty, report_summary_format)
-            worksheet.write(row, 16, '', report_summary_format)
-            worksheet.write(row, 17, gross, report_summary_format)
-            worksheet.write(row, 18, '', report_summary_format)
-            worksheet.write(row, 19, disc, report_summary_format)
-            worksheet.write(row, 20, sale, report_summary_format)
-            for c in range(21, len(headers)):
-                worksheet.write_blank(row, c, None, report_summary_format)
+
+            # Header row
+            worksheet.write(row, 0, 'Category', report_summary_header_format)
+            worksheet.write(row, 1, 'Qty', report_summary_header_format)
+            worksheet.write(row, 2, 'Gross MRP (Rs.)', report_summary_header_format)
+            worksheet.write(row, 3, 'Discount Amt (Rs.)', report_summary_header_format)
+            worksheet.write(row, 4, 'Gross Sale (Rs.)', report_summary_header_format)
             row += 1
+
+            # ASM-wise totals
+            asm_totals = {}
+            for r in entries:
+                clinic = r.get('clinic')
+                asm = (clinic.area_manager_id.name
+                       if clinic and clinic.area_manager_id else 'Unassigned ASM')
+                asm_totals.setdefault(asm, []).append(r)
+
+            for asm in sorted(asm_totals.keys()):
+                vals = _calc(asm_totals[asm])
+                _write_row(f'ASM: {asm}', vals,
+                           report_summary_text_asm, report_summary_asm_format)
+
+            # Region-wise totals
+            region_totals = {}
+            for r in entries:
+                clinic = r.get('clinic')
+                region = (clinic.region if clinic and clinic.region else 'Unassigned Region')
+                region_totals.setdefault(region, []).append(r)
+
+            for region in sorted(region_totals.keys()):
+                vals = _calc(region_totals[region])
+                _write_row(f'REGION: {region}', vals,
+                           report_summary_text_region, report_summary_region_format)
+
+            # India total
+            india_vals = _calc(entries)
+            _write_row('INDIA TOTAL', india_vals,
+                       report_summary_text_india, report_summary_india_format)
+
+            row += 1  # blank spacer row
 
         type_order = {
             'Fitting': 0,
@@ -701,8 +769,8 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
 
         write_total('GRAND TOTAL', all_rows, grand_total_format)
 
-        # Final summary of all totals at the end (excluding pending/fitting/cancel split)
-        write_report_summary(all_rows)
+        # End summary table: ASM totals -> Region totals -> India total
+        write_end_summary_table(all_rows)
 
         workbook.close()
 
