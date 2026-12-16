@@ -160,6 +160,18 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
             return discount_percent, discount_amount
         return 0.0, 0.0
 
+    def _calculate_gst(self, line):
+        """GST / tax amount on the sale line."""
+        gst_amount = 0.0
+        if hasattr(line, 'price_tax') and line.price_tax:
+            gst_amount = line.price_tax or 0.0
+        elif hasattr(line, 'tax_ids') and line.tax_ids:
+            try:
+                gst_amount = (line.price_unit * line.product_uom_qty) - (line.price_subtotal or 0)
+            except Exception:
+                gst_amount = 0.0
+        return gst_amount
+
     def _get_invoice_details(self, sale_order):
         invoice_names, invoice_dates = [], []
         if not sale_order:
@@ -253,6 +265,7 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
             list_price = line.product_id.lst_price or line.price_unit
             gross_mrp = line.product_uom_qty * list_price
             disc_pct, disc_amt = self._calculate_discount(line)
+            gst_amount = self._calculate_gst(line)
 
             row = dict(base_data)
             row.update({
@@ -265,6 +278,7 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
                 'discount_pct': disc_pct,
                 'discount_amt': disc_amt,
                 'sale': line.price_subtotal,
+                'gst': gst_amount,
                 'invoice_name': invoice_names,
                 'invoice_date': invoice_dates,
                 'final_invoice': final_invoice,
@@ -560,6 +574,12 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
             worksheet.write(1, c, h, header_format)
             worksheet.set_column(c, c, w)
 
+        # Ensure summary table columns 0..9 are wide enough for long headers
+        summary_widths = [22, 26, 10, 16, 14, 16, 18, 20, 12, 18]
+        for c, w in enumerate(summary_widths):
+            cur = widths[c] if c < len(widths) else 0
+            worksheet.set_column(c, c, max(cur, w))
+
         row = 2
 
         def write_entry(entry):
@@ -662,74 +682,98 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
 
         def write_end_summary_table(entries):
             """
-            Final summary table:
-              - Region header row (with region totals)
-                - ASM rows nested under that region
-              - India total
+            Final summary table with 10 columns:
+            Region | ABM | Quantity | Order MRP | Discount | Value
+                   | Gross Sale Value | Net HA Revenue | GST | Total Amount
+            ABMs are nested under their Region.
             """
             nonlocal row
 
-            # Helper to write a row of 4 numeric totals in columns 1..4
-            def _write_row(label, vals, label_fmt, num_fmt):
-                nonlocal row
-                worksheet.write(row, 0, label, label_fmt)
-                for i, v in enumerate(vals):
-                    worksheet.write(row, 1 + i, v, num_fmt)
-                row += 1
+            SUM_HEADERS = [
+                'Region', 'ABM', 'Quantity', 'Order MRP (Rs.)',
+                'Discount (Rs.)', 'Value (Rs.)', 'Gross Sale Value (Rs.)',
+                'Net HA Revenue (Rs.)', 'GST (Rs.)', 'Total Amount (Rs.)',
+            ]
 
             def _calc(ents):
                 qty = sum(e['quantity'] or 0 for e in ents)
-                gross = sum(e['gross_mrp'] or 0 for e in ents)
+                mrp = sum(e['gross_mrp'] or 0 for e in ents)
                 disc = sum(e['discount_amt'] or 0 for e in ents)
-                sale = sum(e['sale'] or 0 for e in ents)
-                return [qty, gross, disc, sale]
+                value = sum(e['sale'] or 0 for e in ents)
+                gst = sum(e.get('gst') or 0 for e in ents)
+                gross_sale_value = value + gst
+                net_ha = sum(e['sale'] or 0 for e in ents
+                             if e.get('product_category') == 'HA')
+                total_amount = gross_sale_value
+                return [qty, mrp, disc, value, gross_sale_value,
+                        net_ha, gst, total_amount]
 
-            # Title row
-            worksheet.merge_range(row, 0, row, 4, 'SUMMARY', report_summary_title_format)
+            def _write_row(label_region, label_asm, vals,
+                           region_fmt, asm_fmt, num_fmt):
+                nonlocal row
+                worksheet.write(row, 0, label_region or '', region_fmt)
+                worksheet.write(row, 1, label_asm or '', asm_fmt)
+                for i, v in enumerate(vals):
+                    worksheet.write(row, 2 + i, v, num_fmt)
+                row += 1
+
+            # Title
+            worksheet.merge_range(row, 0, row, 9, 'SUMMARY',
+                                  report_summary_title_format)
             row += 1
 
-            # Header row
-            worksheet.write(row, 0, 'Category', report_summary_header_format)
-            worksheet.write(row, 1, 'Qty', report_summary_header_format)
-            worksheet.write(row, 2, 'Gross MRP (Rs.)', report_summary_header_format)
-            worksheet.write(row, 3, 'Discount Amt (Rs.)', report_summary_header_format)
-            worksheet.write(row, 4, 'Gross Sale (Rs.)', report_summary_header_format)
+            # Headers
+            for c, h in enumerate(SUM_HEADERS):
+                worksheet.write(row, c, h, report_summary_header_format)
             row += 1
 
-            # Build nested structure: region -> asm -> entries
-            region_asm = {}
+            # Group entries: region -> abm -> entries
+            region_abm = {}
             for r in entries:
                 clinic = r.get('clinic')
                 region = (clinic.region if clinic and clinic.region
                           else 'Unassigned Region')
-                asm = (clinic.area_manager_id.name
-                       if clinic and clinic.area_manager_id else 'Unassigned ASM')
-                region_asm.setdefault(region, {}).setdefault(asm, []).append(r)
+                abm = (clinic.area_manager_id.name
+                       if clinic and clinic.area_manager_id else 'Unassigned ABM')
+                region_abm.setdefault(region, {}).setdefault(abm, []).append(r)
 
-            # Write Region -> ASM rows (ASMs grouped under their Region)
-            for region in sorted(region_asm.keys()):
+            # Write Region rows with their ABM rows nested below
+            for region in sorted(region_abm.keys()):
                 region_entries = []
-                for asm_entries in region_asm[region].values():
-                    region_entries.extend(asm_entries)
+                for abm_entries in region_abm[region].values():
+                    region_entries.extend(abm_entries)
 
-                # Region header row (region totals)
                 region_vals = _calc(region_entries)
-                _write_row(f'REGION: {region}', region_vals,
-                           report_summary_text_region, report_summary_region_format)
+                _write_row(
+                    f'REGION: {region}', '',
+                    region_vals,
+                    report_summary_text_region,
+                    report_summary_text_region,
+                    report_summary_region_format,
+                )
 
-                # ASM rows under this region (indented)
-                for asm in sorted(region_asm[region].keys()):
-                    asm_entries = region_asm[region][asm]
-                    vals = _calc(asm_entries)
-                    _write_row(f'    ASM: {asm}', vals,
-                               report_summary_text_asm, report_summary_asm_format)
+                for abm in sorted(region_abm[region].keys()):
+                    abm_entries = region_abm[region][abm]
+                    vals = _calc(abm_entries)
+                    _write_row(
+                        '', f'    ABM: {abm}',
+                        vals,
+                        report_summary_text_asm,
+                        report_summary_text_asm,
+                        report_summary_asm_format,
+                    )
 
             # India total
             india_vals = _calc(entries)
-            _write_row('INDIA TOTAL', india_vals,
-                       report_summary_text_india, report_summary_india_format)
+            _write_row(
+                'INDIA TOTAL', '',
+                india_vals,
+                report_summary_text_india,
+                report_summary_text_india,
+                report_summary_india_format,
+            )
 
-            row += 1  # blank spacer row
+            row += 1  # spacer
 
         type_order = {
             'Fitting': 0,
@@ -770,7 +814,7 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
 
         write_total('GRAND TOTAL', all_rows, grand_total_format)
 
-        # End summary table: Region -> ASM nested, then India total
+        # End summary table: Region -> ABM nested, then India total
         write_end_summary_table(all_rows)
 
         workbook.close()
