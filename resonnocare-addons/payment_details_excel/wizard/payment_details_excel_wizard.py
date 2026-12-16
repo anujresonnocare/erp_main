@@ -350,7 +350,7 @@ class PaymentDetailsExcelWizard(models.TransientModel):
             ('Patient Source',    16, 'patient_source'),
             ('Source Category',   16, 'source_category'),
             ('Receipt Category',  18, 'receipt_category'),
-            ('Amount',            14, 'amount'),
+            
             ('Payment Mode',      12, 'payment_mode'),
             ('Sub Mode',          14, 'sub_mode'),
             ('Pay Type',          12, 'pay_type'),
@@ -362,6 +362,7 @@ class PaymentDetailsExcelWizard(models.TransientModel):
             ('Type of Clinic',    14, 'clinic_type'),
             ('Invoice Number',    18, 'invoice_number'),
             # new columns
+            ('Amount',            14, 'amount'),
             ('Pending Cash at Clinic (Rs.)',                20, 'pending_cash_amount'),
             ('Digital Payments Pending Verification (Rs.)', 28, 'pending_digital_amount'),
         ]
