@@ -123,7 +123,7 @@ class CdtFittingReportWizard(models.TransientModel):
         return item_type == 'ha'
 
     # ------------------------------------------------------------------ #
-    #  BUCKET CALCULATION FOR A SINGLE SALE ORDER LINE                   #
+    #  BUCKET CALCULATION                                                #
     # ------------------------------------------------------------------ #
     def _line_metrics(self, line):
         list_price = line.product_id.lst_price or line.price_unit
@@ -231,7 +231,7 @@ class CdtFittingReportWizard(models.TransientModel):
                 'cancellation': self._sum_metrics(bucket_cancel),
                 'fitting': self._sum_metrics(bucket_fitting),
                 'pending_fitting': self._sum_metrics(bucket_pending),
-                'opening_pending': self._empty_metrics(),  # always 0
+                'opening_pending': self._empty_metrics(),
             })
 
         result.sort(key=lambda r: (
@@ -350,12 +350,7 @@ class CdtFittingReportWizard(models.TransientModel):
                                   group_title, header_top)
             for i, mh in enumerate(metric_headers):
                 worksheet.write(2, col + i, mh, header_sub)
-                if mh == 'Qty':
-                    w = 10
-                elif mh == 'Discount (%)':
-                    w = 10
-                else:
-                    w = 15
+                w = 10 if mh in ('Qty', 'Discount (%)') else 15
                 worksheet.set_column(col + i, col + i, w)
             col += len(metric_headers)
 
@@ -421,8 +416,7 @@ class CdtFittingReportWizard(models.TransientModel):
             worksheet.merge_range(row, 0, row, total_cols - 1, label, fmt)
             row += 1
 
-        # ---- Grouped output: region -> asm -> clinic ----
-        # Re-group rows by region -> asm -> clinic
+        # ---- Detail: region -> asm -> clinic ----
         grouped = {}
         for r in rows:
             clinic = r['clinic']
@@ -452,10 +446,8 @@ class CdtFittingReportWizard(models.TransientModel):
                     clinic_name = clinic.name if clinic else 'No Clinic'
 
                     write_section_hdr(f'CLINIC : {clinic_name}', clinic_hdr_fmt)
-
                     for r in crows:
                         write_data_row(r)
-
                     write_total_row(f'CLINIC TOTAL - {clinic_name}', crows, clinic_total_fmt)
 
                     asm_rows.extend(crows)
@@ -465,8 +457,94 @@ class CdtFittingReportWizard(models.TransientModel):
 
             write_total_row(f'REGION TOTAL - {region_name}', region_rows, region_total_fmt)
 
-        # ---- Grand total ----
         write_total_row('GRAND TOTAL', rows, grand_total_fmt)
+
+        # -------------------------------------------------------------- #
+        #  SUMMARY TABLE (Region / ASM / India Total)                    #
+        # -------------------------------------------------------------- #
+        row += 2  # spacer
+
+        # Summary metric groups: Qty, Gross MRP, Discount Amt, Gross Sale
+        sum_metric_groups = [
+            ('Opening Pending Fitting', 'opening_pending'),
+            ('Prescription Details', 'prescription'),
+            ('Cancellation Details', 'cancellation'),
+            ('Fitting Details', 'fitting'),
+            ('Pending Fitting Details', 'pending_fitting'),
+        ]
+        sum_metric_headers = ['Qty', 'Gross MRP (Rs.)',
+                              'Discount Amt (Rs.)', 'Gross Sale (Rs.)']
+        sum_cols = 2 + len(sum_metric_groups) * len(sum_metric_headers)
+
+        # Title
+        worksheet.merge_range(row, 0, row, sum_cols - 1,
+                              'SUMMARY - REGION / AREA BUSINESS MANAGER',
+                              title_format)
+        row += 1
+
+        # Group header row
+        worksheet.merge_range(row, 0, row + 1, 0, 'Region', header_sub)
+        worksheet.merge_range(row, 1, row + 1, 1, 'Area Business Manager', header_sub)
+
+        col = 2
+        for group_title, _key in sum_metric_groups:
+            worksheet.merge_range(row, col, row,
+                                  col + len(sum_metric_headers) - 1,
+                                  group_title, header_top)
+            col += len(sum_metric_headers)
+        row += 1
+
+        # Sub-header row
+        col = 2
+        for _gt, _key in sum_metric_groups:
+            for i, sh in enumerate(sum_metric_headers):
+                worksheet.write(row, col + i, sh, header_sub)
+                worksheet.set_column(col + i, col + i, 15)
+            col += len(sum_metric_headers)
+        row += 1
+
+        # --- Summary data helper ---
+        def write_summary_total(label_cols, entries, fmt, region_label='', asm_label=''):
+            nonlocal row
+            # Region / ASM label cells
+            if label_cols == 2:
+                worksheet.write(row, 0, region_label, fmt)
+                worksheet.write(row, 1, asm_label, fmt)
+            elif label_cols == 1:
+                worksheet.merge_range(row, 0, row, 1, region_label, fmt)
+            else:
+                worksheet.merge_range(row, 0, row, 1, region_label, fmt)
+
+            col_i = 2
+            for _g, key in sum_metric_groups:
+                qty = sum(e[key]['qty'] or 0 for e in entries)
+                gross = sum(e[key]['gross_mrp'] or 0 for e in entries)
+                disc = sum(e[key]['discount_amt'] or 0 for e in entries)
+                sale = sum(e[key]['sale'] or 0 for e in entries)
+                worksheet.write(row, col_i, qty, fmt)
+                worksheet.write(row, col_i + 1, gross, fmt)
+                worksheet.write(row, col_i + 2, disc, fmt)
+                worksheet.write(row, col_i + 3, sale, fmt)
+                col_i += len(sum_metric_headers)
+            row += 1
+
+        india_rows = []
+        for region_name in sorted(grouped.keys()):
+            region_rows = []
+            asm_list = sorted(grouped[region_name].keys())
+            for asm in asm_list:
+                asm_rows = []
+                for clinic_key, cdata in grouped[region_name][asm].items():
+                    asm_rows.extend(cdata['rows'])
+                region_rows.extend(asm_rows)
+                india_rows.extend(asm_rows)
+                write_summary_total(2, asm_rows, clinic_total_fmt,
+                                    region_label=region_name, asm_label=asm)
+            write_summary_total(1, region_rows, region_total_fmt,
+                                region_label=f'REGION TOTAL - {region_name}')
+
+        write_summary_total(1, india_rows, grand_total_fmt,
+                            region_label='INDIA TOTAL')
 
         workbook.close()
 
