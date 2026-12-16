@@ -695,16 +695,18 @@ class CdtFittingReportWizard(models.TransientModel):
 
     def _send_report_email(self, attachment, file_name):
         emails = [
-            'head1@example.com',
-            'head2@example.com',
-            'manager@example.com',
+            'Samit Verma <Samit.verma@resonnocare.com>','Subhash Jha <subhash.jha@resonnocare.com>', 
+            'Nisheta Malhotra <Nisheta.Malhotra@resonnocare.com>',
+            'Akhil Darbari <Akhil.Darbari@resonnocare.com>', 
+            'Vikas Jha <Vikas.jha@resonnocare.com>', 
+            'Gaurav Kuthiala <Gaurav.kuthiala@resonnocare.com>'
         ]
         subject = f"CDT Fitting Report - {file_name}"
         body = (
             "<p>Hello,</p>"
             "<p>Please find attached the consolidated Fitting Report "
             "containing all report types (YTD, MTD, WTD, Yesterday).</p>"
-            "<p>Regards,<br/>Odoo System</p>"
+            "<p>Regards,<br/>IT Team</p>"
         )
         mail = self.env['mail.mail'].create({
             'subject': subject,
