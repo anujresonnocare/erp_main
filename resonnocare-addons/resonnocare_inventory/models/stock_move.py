@@ -56,6 +56,8 @@ class StockMove(models.Model):
 
     discount_fixed_amount = fields.Float(string="Discount Fixed Amount")
 
+    list_price = fields.Float(string="MRP", related="product_id.product_tmpl_id.list_price", store=True)
+
     sub_total = fields.Float(string="Subtotal", compute="_compute_subtotal", store=True)
 
     @api.depends("product_uom_qty", "price_unit", "discount_fixed_amount")
