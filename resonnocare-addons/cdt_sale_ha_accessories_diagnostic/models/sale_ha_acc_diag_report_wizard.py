@@ -480,6 +480,10 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
             'bold': True, 'bg_color': '#FFF2CC', 'border': 1,
             'num_format': '#,##0.00', 'font_size': 10,
         })
+        summary_format = workbook.add_format({
+            'bold': True, 'bg_color': '#E2EFDA', 'border': 1,
+            'num_format': '#,##0.00', 'font_size': 10,
+        })
         asm_total_format = workbook.add_format({
             'bold': True, 'bg_color': '#FFD966', 'border': 1,
             'num_format': '#,##0.00', 'font_size': 10,
@@ -595,6 +599,36 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
                 worksheet.write_blank(row, c, None, fmt)
             row += 1
 
+        def write_summary(entries):
+            """Write Pending Fitting / Fitting / Order Cancel summary before clinic total."""
+            nonlocal row
+            pending_entries = [e for e in entries if e['entry_type'] == 'Device Sale'
+                               and e.get('status') == 'Fitting Pending']
+            fitting_entries = [e for e in entries if e['entry_type'] == 'Fitting']
+            cancel_entries = [e for e in entries if e['entry_type'] == 'Order Cancellation']
+
+            summary_items = [
+                ('PENDING FITTING', pending_entries),
+                ('FITTING', fitting_entries),
+                ('ORDER CANCEL', cancel_entries),
+            ]
+            for label, ents in summary_items:
+                qty = sum(e['quantity'] or 0 for e in ents)
+                gross = sum(e['gross_mrp'] or 0 for e in ents)
+                disc = sum(e['discount_amt'] or 0 for e in ents)
+                sale = sum(e['sale'] or 0 for e in ents)
+                worksheet.merge_range(row, 0, row, 13, label, summary_format)
+                worksheet.write(row, 14, 'TOTAL', summary_format)
+                worksheet.write(row, 15, qty, summary_format)
+                worksheet.write(row, 16, '', summary_format)
+                worksheet.write(row, 17, gross, summary_format)
+                worksheet.write(row, 18, '', summary_format)
+                worksheet.write(row, 19, disc, summary_format)
+                worksheet.write(row, 20, sale, summary_format)
+                for c in range(21, len(headers)):
+                    worksheet.write_blank(row, c, None, summary_format)
+                row += 1
+
         type_order = {
             'Fitting': 0,
             'Device Sale': 1,
@@ -610,22 +644,21 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
 
             for asm, clinics in asms.items():
                 asm_rows_all = []
-                worksheet.merge_range(row, 0, row, len(headers) - 1,
-                                      f'AREA SALES MANAGER : {asm}', asm_format)
-                row += 1
+                # Removed: AREA SALES MANAGER header line
 
                 for clinic_key, cdata in clinics.items():
                     clinic = cdata['clinic']
                     entries = cdata['rows']
                     clinic_name = clinic.name if clinic else 'No Clinic'
-                    worksheet.merge_range(row, 0, row, len(headers) - 1,
-                                          f'CLINIC : {clinic_name}', clinic_format)
-                    row += 1
+                    # Removed: CLINIC header line
 
                     entries.sort(key=lambda e: (type_order.get(e['entry_type'], 9),
                                                 e['date'] or self.date_from))
                     for e in entries:
                         write_entry(e)
+
+                    # Summary of Pending Fitting / Fitting / Order Cancel before clinic total
+                    write_summary(entries)
 
                     write_total(f'CLINIC TOTAL - {clinic_name}', entries, clinic_total_format)
                     asm_rows_all.extend(entries)
