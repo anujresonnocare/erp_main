@@ -62,7 +62,7 @@ class StockMove(models.Model):
     def _compute_subtotal(self):
         for move in self:
             if move.product_id.product_tmpl_id.is_binaural:
-                move.sub_total = ( move.list_price - move.discount_fixed_amount)
+                move.sub_total = ( move.product_id.product_tmpl_id.list_price - move.discount_fixed_amount)
             else:
                 move.sub_total = (move.product_uom_qty * move.price_unit) - move.discount_fixed_amount
 
