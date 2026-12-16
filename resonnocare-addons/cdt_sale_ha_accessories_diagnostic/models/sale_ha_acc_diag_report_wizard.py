@@ -114,24 +114,6 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
                 or getattr(product.product_tmpl_id, 'item_type', False)
                 or '')
 
-    def _product_category(self, line):
-        """
-        Categorize products: HA, Diagnostic, or Accessory (everything else).
-        """
-        if not line.product_id:
-            return 'Other'
-
-        item_type = self._get_item_type(line.product_id)
-        if item_type == 'ha':
-            return 'HA'
-        if item_type == 'diagnostic':
-            return 'Diagnostic'
-        if line.product_id.type == 'service':
-            return 'Diagnostic'
-
-        # Anything else is treated as an Accessory
-        return 'Accessory'
-
     def _is_service_or_diagnostic(self, line):
         """Serial numbers must be blank for service/diagnostic lines."""
         if not line.product_id:
@@ -228,7 +210,11 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
     # ------------------------------------------------------------------ #
     #  ROW BUILDER                                                       #
     # ------------------------------------------------------------------ #
-    def _build_rows_for_order(self, sale_order, entry_type, base_data, allowed_categories=None):
+    def _build_rows_for_order(self, sale_order, entry_type, base_data, allowed_item_types=None):
+        """
+        allowed_item_types: optional set of item_type values allowed
+                            (e.g. {'ha', 'accessory'} or {'diagnostic'}).
+        """
         if not sale_order:
             return []
 
@@ -242,12 +228,13 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
             if not line.product_id or getattr(line, 'display_type', False):
                 continue
 
-            category = self._product_category(line)
+            item_type = (self._get_item_type(line.product_id) or '').lower()
 
-            # Strict category checking based on the appointment type
-            if category not in ('HA', 'Accessory', 'Diagnostic'):
-                continue
-            if allowed_categories is not None and category not in allowed_categories:
+            # Lines without an item_type are treated as accessories
+            if not item_type:
+                item_type = 'accessory'
+
+            if allowed_item_types is not None and item_type not in allowed_item_types:
                 continue
 
             pid = line.product_id.id
@@ -270,7 +257,7 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
             row = dict(base_data)
             row.update({
                 'entry_type': entry_type,
-                'product_category': category,
+                'item_type': item_type,
                 'description': line.product_id.name,
                 'quantity': line.product_uom_qty,
                 'unit_price': line.price_unit,
@@ -319,7 +306,8 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
                 'status': f"Fitting ({appt.status.title()})",
             }
             rows.extend(self._build_rows_for_order(
-                sale_order, 'Fitting', base, allowed_categories={'HA', 'Accessory'}
+                sale_order, 'Fitting', base,
+                allowed_item_types={'ha', 'accessory'},
             ))
         return rows
 
@@ -358,7 +346,8 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
                 'status': status_text,
             }
             rows.extend(self._build_rows_for_order(
-                sale_order, 'Device Sale', base, allowed_categories={'HA', 'Accessory'}
+                sale_order, 'Device Sale', base,
+                allowed_item_types={'ha', 'accessory'},
             ))
         return rows
 
@@ -385,7 +374,8 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
                 'status': f"Diagnostics ({appt.status.title()})",
             }
             rows.extend(self._build_rows_for_order(
-                sale_order, 'Diagnostics', base, allowed_categories={'Diagnostic'}
+                sale_order, 'Diagnostics', base,
+                allowed_item_types={'diagnostic'},
             ))
         return rows
 
@@ -416,7 +406,7 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
             }
             rows.extend(self._build_rows_for_order(
                 target_order, 'Order Cancellation', base,
-                allowed_categories={'HA', 'Accessory', 'Diagnostic'}
+                allowed_item_types={'ha', 'accessory', 'diagnostic'},
             ))
         return rows
 
@@ -548,7 +538,7 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
         headers = [
             'Store Name', 'StoreCode', 'City', 'State', 'Area Manager', 'Region',
             'Clinic Type', 'Opening Date',
-            'Entry Type', 'Product Category',
+            'Entry Type', 'Item Type',
             'Date', 'Audiologist', 'Patient Code', 'Patient Name',
             'Description Of Item', 'Qty', 'MRP (Unit)', 'Gross MRP (Rs.)',
             'Discount (%)', 'Discount Amt (Rs.)', 'Gross Sale (Rs.)',
@@ -600,7 +590,7 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
             values = [
                 store_name, store_code, city, state, area_manager, region, clinic_type, opening_date,
                 entry_type,
-                entry.get('product_category', ''),
+                entry.get('item_type', ''),
                 entry['date'],
                 entry['audiologist'],
                 entry['patient_code'],
@@ -702,8 +692,9 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
                 value = sum(e['sale'] or 0 for e in ents)
                 gst = sum(e.get('gst') or 0 for e in ents)
                 gross_sale_value = value + gst
+                # Net HA Revenue = sum of sale for products with item_type == 'ha'
                 net_ha = sum(e['sale'] or 0 for e in ents
-                             if e.get('product_category') == 'HA')
+                             if (e.get('item_type') or '').lower() == 'ha')
                 total_amount = gross_sale_value
                 return [qty, mrp, disc, value, gross_sale_value,
                         net_ha, gst, total_amount]
