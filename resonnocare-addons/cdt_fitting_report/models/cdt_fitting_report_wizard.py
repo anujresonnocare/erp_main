@@ -404,35 +404,6 @@ class CdtFittingReportWizard(models.TransientModel):
         return ordered
 
     # ------------------------------------------------------------------ #
-    #  BUCKET BUILDER (for top summaries)                                #
-    # ------------------------------------------------------------------ #
-    def _build_summary_buckets(self, rows):
-        """
-        Build type-wise buckets keyed by ASM / Region / India.
-
-        Returns:
-          asm_summary    : { asm_name   : {entry_type: [rows]} }
-          region_summary : { region_name: {entry_type: [rows]} }
-          india_bucket   : {entry_type: [rows]}
-        """
-        asm_summary = {}
-        region_summary = {}
-        india_bucket = {}
-
-        for r in rows:
-            clinic = r['clinic']
-            region = (clinic.region if clinic and clinic.region else 'Unassigned Region')
-            asm = (clinic.area_manager_id.name
-                   if clinic and clinic.area_manager_id else 'Unassigned ASM')
-            etype = r['entry_type']
-
-            asm_summary.setdefault(asm, {}).setdefault(etype, []).append(r)
-            region_summary.setdefault(region, {}).setdefault(etype, []).append(r)
-            india_bucket.setdefault(etype, []).append(r)
-
-        return asm_summary, region_summary, india_bucket
-
-    # ------------------------------------------------------------------ #
     #  EXCEL REPORT                                                      #
     # ------------------------------------------------------------------ #
     def _generate_excel_report(self):
@@ -445,7 +416,6 @@ class CdtFittingReportWizard(models.TransientModel):
             raise ValidationError(_('No data found for the selected criteria.'))
 
         grouped = self._group_entries(all_rows)
-        asm_summary, region_summary, india_bucket = self._build_summary_buckets(all_rows)
 
         output = io.BytesIO()
         workbook = xlsxwriter.Workbook(output)
@@ -496,7 +466,7 @@ class CdtFittingReportWizard(models.TransientModel):
             'bold': True, 'font_size': 14, 'align': 'center', 'valign': 'vcenter'
         })
 
-        # Summary row formats (three pre-clinic rows)
+        # Summary row formats
         summary_fitting_fmt = workbook.add_format({
             'bold': True, 'bg_color': '#C6EFCE', 'border': 1,
             'font_size': 10, 'num_format': '#,##0.00'
@@ -631,48 +601,6 @@ class CdtFittingReportWizard(models.TransientModel):
             for c in range(20, len(headers)):
                 worksheet.write_blank(row, c, None, fmt)
             row += 1
-
-        def write_summary_block(block_title, bucket, header_fmt):
-            """
-            Prints a header + 3 summary rows (Completed Fitting / Pending Fitting / Total Order Cancel).
-            bucket = {'Fitting': [...], 'Device Sale': [...], 'Order Cancellation': [...]}
-            """
-            nonlocal row
-            worksheet.merge_range(row, 0, row, len(headers) - 1, block_title, header_fmt)
-            row += 1
-            write_clinic_summary_row('COMPLETED FITTING',
-                                     bucket.get('Fitting', []), summary_fitting_fmt)
-            write_clinic_summary_row('PENDING FITTING',
-                                     bucket.get('Device Sale', []), summary_pending_fmt)
-            write_clinic_summary_row('TOTAL ORDER CANCEL',
-                                     bucket.get('Order Cancellation', []), summary_cancel_fmt)
-
-        # ---------------- TOP SUMMARY: ASM / Region / India ----------------
-        worksheet.merge_range(row, 0, row, len(headers) - 1,
-                              'SUMMARY BY AREA SALES MANAGER', asm_format)
-        row += 1
-        for asm_name in sorted(asm_summary.keys()):
-            write_summary_block(f'ASM SUMMARY - {asm_name}',
-                                asm_summary[asm_name], clinic_format)
-
-        worksheet.merge_range(row, 0, row, len(headers) - 1,
-                              'SUMMARY BY REGION', region_format)
-        row += 1
-        for region_name in sorted(region_summary.keys()):
-            write_summary_block(f'REGION SUMMARY - {region_name}',
-                                region_summary[region_name], clinic_format)
-
-        worksheet.merge_range(row, 0, row, len(headers) - 1,
-                              'INDIA TOTAL', grand_total_format)
-        row += 1
-        write_clinic_summary_row('COMPLETED FITTING',
-                                 india_bucket.get('Fitting', []), summary_fitting_fmt)
-        write_clinic_summary_row('PENDING FITTING',
-                                 india_bucket.get('Device Sale', []), summary_pending_fmt)
-        write_clinic_summary_row('TOTAL ORDER CANCEL',
-                                 india_bucket.get('Order Cancellation', []), summary_cancel_fmt)
-
-        row += 1  # blank spacer before the detail body
 
         # ---------------- Hierarchical detail output ----------------
         type_order = {'Fitting': 0, 'Device Sale': 1, 'Order Cancellation': 2}
