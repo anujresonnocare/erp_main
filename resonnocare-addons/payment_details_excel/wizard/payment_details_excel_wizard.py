@@ -275,6 +275,18 @@ class PaymentDetailsExcelWizard(models.TransientModel):
                 receipt_date = pay[f]
                 break
 
+        # ----- pending flags (new) -----
+        is_cash = bool(getattr(pay, 'is_cash_payment', False))
+        deposit_state = getattr(pay, 'cash_deposit_state', 'unreconciled')
+
+        pending_cash = 0.0
+        if is_cash and deposit_state != 'reconciled':
+            pending_cash = pay.amount or 0.0
+
+        pending_digital = 0.0
+        if (not is_cash) and pay.state != 'paid':
+            pending_digital = pay.amount or 0.0
+
         return {
             'receipt_date': receipt_date,
             'audiologist_name': audiologist_name,
@@ -296,6 +308,9 @@ class PaymentDetailsExcelWizard(models.TransientModel):
             'clinic_type': clinic_type,
             'invoice_number': self._get_invoice_numbers(pay),
             'area_manager_name': area_manager_name,
+            # new columns
+            'pending_cash_amount': pending_cash,
+            'pending_digital_amount': pending_digital,
         }
 
     # ------------------------------------------------------------------
@@ -346,6 +361,9 @@ class PaymentDetailsExcelWizard(models.TransientModel):
             ('Sales Person',      18, 'sales_person'),
             ('Type of Clinic',    14, 'clinic_type'),
             ('Invoice Number',    18, 'invoice_number'),
+            # new columns
+            ('Pending Cash at Clinic (Rs.)',                20, 'pending_cash_amount'),
+            ('Digital Payments Pending Verification (Rs.)', 28, 'pending_digital_amount'),
         ]
         for c, (_h, w, _k) in enumerate(columns):
             ws.set_column(c, c, w)
@@ -362,14 +380,30 @@ class PaymentDetailsExcelWizard(models.TransientModel):
         ws.freeze_panes(2, 0)
 
         row = 2
-        grand_total = 0.0
+        grand_total = grand_pc = grand_pd = 0.0
+        NUM_KEYS = ('amount', 'pending_cash_amount', 'pending_digital_amount')
+
+        def _write_total(total_label, fmt, t_amount, t_pc, t_pd):
+            nonlocal row
+            ws.write(row, 0, total_label, fmt)
+            for c in range(1, last_col + 1):
+                key = columns[c][2]
+                if key == 'amount':
+                    ws.write_number(row, c, t_amount, fmt)
+                elif key == 'pending_cash_amount':
+                    ws.write_number(row, c, t_pc, fmt)
+                elif key == 'pending_digital_amount':
+                    ws.write_number(row, c, t_pd, fmt)
+                else:
+                    ws.write_blank(row, c, None, fmt)
+            row += 1
 
         for region, ams in tree.items():
-            region_total = 0.0
+            region_total = region_pc = region_pd = 0.0
             for am, clinics in ams.items():
-                am_total = 0.0
+                am_total = am_pc = am_pd = 0.0
                 for clinic, rows in clinics.items():
-                    clinic_total = 0.0
+                    clinic_total = clinic_pc = clinic_pd = 0.0
                     ws.merge_range(row, 0, row, last_col,
                                    'Clinic: %s  (AM: %s | Region: %s)' % (clinic, am, region),
                                    fmt_clinic_hdr)
@@ -377,7 +411,7 @@ class PaymentDetailsExcelWizard(models.TransientModel):
                     for r in rows:
                         for c, (_h, _w, key) in enumerate(columns):
                             val = r.get(key)
-                            if key == 'amount':
+                            if key in NUM_KEYS:
                                 ws.write_number(row, c, val or 0.0, fmt_num)
                             elif key == 'receipt_date':
                                 if val:
@@ -389,41 +423,29 @@ class PaymentDetailsExcelWizard(models.TransientModel):
                             else:
                                 ws.write(row, c, val or '', fmt_cell)
                         clinic_total += r.get('amount') or 0.0
+                        clinic_pc += r.get('pending_cash_amount') or 0.0
+                        clinic_pd += r.get('pending_digital_amount') or 0.0
                         row += 1
 
-                    ws.write(row, 0, 'Clinic Total', fmt_clinic_total)
-                    for c in range(1, last_col + 1):
-                        if c == amount_col:
-                            ws.write_number(row, c, clinic_total, fmt_clinic_total)
-                        else:
-                            ws.write_blank(row, c, None, fmt_clinic_total)
-                    row += 1
+                    _write_total('Clinic Total', fmt_clinic_total,
+                                 clinic_total, clinic_pc, clinic_pd)
                     am_total += clinic_total
+                    am_pc += clinic_pc
+                    am_pd += clinic_pd
 
-                ws.write(row, 0, 'AM Total: %s' % am, fmt_am_total)
-                for c in range(1, last_col + 1):
-                    if c == amount_col:
-                        ws.write_number(row, c, am_total, fmt_am_total)
-                    else:
-                        ws.write_blank(row, c, None, fmt_am_total)
-                row += 1
+                _write_total('AM Total: %s' % am, fmt_am_total,
+                             am_total, am_pc, am_pd)
                 region_total += am_total
+                region_pc += am_pc
+                region_pd += am_pd
 
-            ws.write(row, 0, 'Region Total: %s' % region, fmt_region_total)
-            for c in range(1, last_col + 1):
-                if c == amount_col:
-                    ws.write_number(row, c, region_total, fmt_region_total)
-                else:
-                    ws.write_blank(row, c, None, fmt_region_total)
-            row += 1
+            _write_total('Region Total: %s' % region, fmt_region_total,
+                         region_total, region_pc, region_pd)
             grand_total += region_total
+            grand_pc += region_pc
+            grand_pd += region_pd
 
-        ws.write(row, 0, 'GRAND TOTAL', fmt_grand)
-        for c in range(1, last_col + 1):
-            if c == amount_col:
-                ws.write_number(row, c, grand_total, fmt_grand)
-            else:
-                ws.write_blank(row, c, None, fmt_grand)
+        _write_total('GRAND TOTAL', fmt_grand, grand_total, grand_pc, grand_pd)
 
         wb.close()
         return output.getvalue()
