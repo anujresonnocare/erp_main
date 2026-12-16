@@ -8,6 +8,12 @@ from dateutil.relativedelta import relativedelta
 from odoo import _, api, fields, models
 from odoo.exceptions import UserError
 
+import base64
+import io
+import xlsxwriter
+from odoo import models
+
+
 
 class StockPicking(models.Model):
     _inherit = "stock.picking"
@@ -640,72 +646,109 @@ class StockPicking(models.Model):
 
     @api.model
     def action_download_order_for_supply_excel(self):
-        try:
-            import openpyxl
-        except Exception:
-            raise UserError(_("Excel export requires python package 'openpyxl' on the server."))
+        output = io.BytesIO()
+        workbook = xlsxwriter.Workbook(output, {'in_memory': True})
+        sheet = workbook.add_worksheet('Pickings Operations')
 
-        pickings = self._get_order_for_supply_records_from_context()
-        if not pickings:
-            raise UserError(_("No records found in Order for Supply."))
+        header_format = workbook.add_format({'bold': True, 'bg_color': '#D9E1F2', 'border': 1})
+        date_format = workbook.add_format({'num_format': 'yyyy-mm-dd hh:mm:ss'})
+        float_format = workbook.add_format({'num_format': '#,##0.00'})
 
-        wb = openpyxl.Workbook()
-        ws = wb.active
-        ws.title = "Order for Supply"
         headers = [
-            "Order For Supply No",
-            "GRN Number",
-            "Warehouse",
-            "Clinic",
-            "Product",
-            "Required Qty",
-            "UoM",
-            "Courier Name",
-            "Docket Number",
-            "Docket Date (YYYY-MM-DD)",
-            "Dispatch Remarks",
+            # Picking / Contact / Clinic / PO
+            'Contact/Patient ID',
+            'Contact',
+            'Clinic/Clinic Name',
+            'Clinic/Clinic Code',
+            'Clinic/Region',
+            'Clinic/City',
+            'Auto-Created POs/Display Name',
+            'Auto-Created POs/Confirmation Date',
+            # Operations tab fields (excluding Serial Number)
+            'Operations/Product',
+            'Operations/Left Ear',
+            'Operations/Right Ear',
+            'Operations/Charger',
+            'Operations/MRP',
+            'Operations/Demand',
+            'Operations/Quantity',
+            'Operations/Discount Fixed',
+            'Operations/Subtotal',
         ]
-        ws.append(headers)
 
-        for picking in pickings:
-            for move in picking.move_ids_without_package.filtered(lambda m: m.product_id and m.product_uom_qty > 0):
-                ws.append(
-                    [
-                        picking.name or "",
-                        picking.stn_number or "",
-                        picking.supply_warehouse_id.display_name or "",
-                        picking.supply_clinic_id.display_name or "",
-                        move.product_id.display_name or "",
-                        move.product_uom_qty or 0.0,
-                        move.product_uom.name or "",
-                        picking.courier_name or "",
-                        picking.docket_number or "",
-                        picking.docket_date.isoformat() if picking.docket_date else "",
-                        picking.dispatch_remarks or "",
-                    ]
-                )
+        for col, header in enumerate(headers):
+            sheet.write(0, col, header, header_format)
+        sheet.set_column(0, len(headers) - 1, 18)
 
-        for cell in ws[1]:
-            cell.font = openpyxl.styles.Font(bold=True)
+        row_idx = 1
+        for picking in self:
+            partner = picking.partner_id
+            clinic = picking.supply_clinic_id
+            so = picking.sale_order
 
-        stream = BytesIO()
-        wb.save(stream)
-        file_data = base64.b64encode(stream.getvalue())
-        filename = "order_for_supply_%s.xlsx" % fields.Date.today().strftime("%Y%m%d")
-        attachment = self.env["ir.attachment"].sudo().create(
-            {
-                "name": filename,
-                "datas": file_data,
-                "res_model": "stock.picking",
-                "res_id": pickings[:1].id or False,
-                "type": "binary",
-                "mimetype": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            }
-        )
+            base_vals = [
+                partner.ref or partner.id or '',
+                partner.name or '',
+                clinic.name or '',
+                getattr(clinic, 'code', '') or '',
+                clinic.region_id.name if hasattr(clinic, 'region_id') and clinic.region_id else '',
+                clinic.city or '',
+                so.name or '',
+                so.date_order or '',
+            ]
+
+            moves = picking.move_ids_without_package or picking.move_ids
+            if not moves:
+                sheet.write_row(row_idx, 0, base_vals)
+                row_idx += 1
+                continue
+
+            for move in moves:
+                left_ear = 'Yes' if move.is_left_ear else 'No'
+                right_ear = 'Yes' if move.is_right_ear else 'No'
+                charger = move.charger_id.display_name if move.charger_id else ''
+                mrp = move.list_price if move.list_price else (move.product_id.list_price or 0.0)
+
+                sheet.write(row_idx, 0, base_vals[0])
+                sheet.write(row_idx, 1, base_vals[1])
+                sheet.write(row_idx, 2, base_vals[2])
+                sheet.write(row_idx, 3, base_vals[3])
+                sheet.write(row_idx, 4, base_vals[4])
+                sheet.write(row_idx, 5, base_vals[5])
+                sheet.write(row_idx, 6, base_vals[6])
+                if base_vals[7]:
+                    sheet.write_datetime(row_idx, 7, base_vals[7], date_format)
+                else:
+                    sheet.write(row_idx, 7, '')
+
+                # Operations columns
+                sheet.write(row_idx, 8, move.product_id.display_name or '')
+                sheet.write(row_idx, 9, left_ear)
+                sheet.write(row_idx, 10, right_ear)
+                sheet.write(row_idx, 11, charger)
+                sheet.write_number(row_idx, 12, mrp, float_format)
+                sheet.write_number(row_idx, 13, move.product_uom_qty or 0.0, float_format)
+                sheet.write_number(row_idx, 14, move.quantity or 0.0, float_format)
+                sheet.write_number(row_idx, 15, move.discount_fixed_amount or 0.0, float_format)
+                sheet.write_number(row_idx, 16, move.sub_total or 0.0, float_format)
+
+                row_idx += 1
+
+        workbook.close()
+        output.seek(0)
+        file_data = base64.b64encode(output.read())
+
+        attachment = self.env['ir.attachment'].create({
+            'name': 'pickings_operations_export.xlsx',
+            'type': 'binary',
+            'datas': file_data,
+            'mimetype': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        })
+
         return {
-            "type": "ir.actions.act_url",
-            "url": "/web/content/%s?download=true" % attachment.id,
-            "target": "self",
+            'type': 'ir.actions.act_url',
+            'url': f'/web/content/{attachment.id}?download=true',
+            'target': 'self',
         }
 
     @api.model
