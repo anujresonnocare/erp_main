@@ -114,6 +114,24 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
                 or getattr(product.product_tmpl_id, 'item_type', False)
                 or '')
 
+    def _product_category(self, line):
+        """
+        Categorize products: HA, Diagnostic, or Accessory (everything else).
+        """
+        if not line.product_id:
+            return 'Other'
+
+        item_type = self._get_item_type(line.product_id)
+        if item_type == 'ha':
+            return 'HA'
+        if item_type == 'diagnostic':
+            return 'Diagnostic'
+        if line.product_id.type == 'service':
+            return 'Diagnostic'
+
+        # Anything else is treated as an Accessory
+        return 'Accessory'
+
     def _is_service_or_diagnostic(self, line):
         """Serial numbers must be blank for service/diagnostic lines."""
         if not line.product_id:
@@ -210,11 +228,7 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
     # ------------------------------------------------------------------ #
     #  ROW BUILDER                                                       #
     # ------------------------------------------------------------------ #
-    def _build_rows_for_order(self, sale_order, entry_type, base_data, allowed_item_types=None):
-        """
-        allowed_item_types: optional set of item_type values allowed
-                            (e.g. {'ha', 'accessory'} or {'diagnostic'}).
-        """
+    def _build_rows_for_order(self, sale_order, entry_type, base_data, allowed_categories=None):
         if not sale_order:
             return []
 
@@ -228,13 +242,12 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
             if not line.product_id or getattr(line, 'display_type', False):
                 continue
 
-            item_type = (self._get_item_type(line.product_id) or '').lower()
+            category = self._product_category(line)
 
-            # Lines without an item_type are treated as accessories
-            if not item_type:
-                item_type = 'accessory'
-
-            if allowed_item_types is not None and item_type not in allowed_item_types:
+            # Strict category checking based on the appointment type
+            if category not in ('HA', 'Accessory', 'Diagnostic'):
+                continue
+            if allowed_categories is not None and category not in allowed_categories:
                 continue
 
             pid = line.product_id.id
@@ -253,10 +266,12 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
             gross_mrp = line.product_uom_qty * list_price
             disc_pct, disc_amt = self._calculate_discount(line)
             gst_amount = self._calculate_gst(line)
+            item_type = (self._get_item_type(line.product_id) or '').lower()
 
             row = dict(base_data)
             row.update({
                 'entry_type': entry_type,
+                'product_category': category,
                 'item_type': item_type,
                 'description': line.product_id.name,
                 'quantity': line.product_uom_qty,
@@ -306,8 +321,7 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
                 'status': f"Fitting ({appt.status.title()})",
             }
             rows.extend(self._build_rows_for_order(
-                sale_order, 'Fitting', base,
-                allowed_item_types={'ha', 'accessory'},
+                sale_order, 'Fitting', base, allowed_categories={'HA', 'Accessory'}
             ))
         return rows
 
@@ -346,8 +360,7 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
                 'status': status_text,
             }
             rows.extend(self._build_rows_for_order(
-                sale_order, 'Device Sale', base,
-                allowed_item_types={'ha', 'accessory'},
+                sale_order, 'Device Sale', base, allowed_categories={'HA', 'Accessory'}
             ))
         return rows
 
@@ -374,8 +387,7 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
                 'status': f"Diagnostics ({appt.status.title()})",
             }
             rows.extend(self._build_rows_for_order(
-                sale_order, 'Diagnostics', base,
-                allowed_item_types={'diagnostic'},
+                sale_order, 'Diagnostics', base, allowed_categories={'Diagnostic'}
             ))
         return rows
 
@@ -406,7 +418,7 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
             }
             rows.extend(self._build_rows_for_order(
                 target_order, 'Order Cancellation', base,
-                allowed_item_types={'ha', 'accessory', 'diagnostic'},
+                allowed_categories={'HA', 'Accessory', 'Diagnostic'}
             ))
         return rows
 
@@ -538,7 +550,7 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
         headers = [
             'Store Name', 'StoreCode', 'City', 'State', 'Area Manager', 'Region',
             'Clinic Type', 'Opening Date',
-            'Entry Type', 'Item Type',
+            'Entry Type', 'Product Category',
             'Date', 'Audiologist', 'Patient Code', 'Patient Name',
             'Description Of Item', 'Qty', 'MRP (Unit)', 'Gross MRP (Rs.)',
             'Discount (%)', 'Discount Amt (Rs.)', 'Gross Sale (Rs.)',
@@ -590,7 +602,7 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
             values = [
                 store_name, store_code, city, state, area_manager, region, clinic_type, opening_date,
                 entry_type,
-                entry.get('item_type', ''),
+                entry.get('product_category', ''),
                 entry['date'],
                 entry['audiologist'],
                 entry['patient_code'],
