@@ -159,7 +159,7 @@
                         type="object" 
                         class="oe_stat_button"
                         icon="fa-times-circle"
-                        invisible="exchange_order_id or not sale_order_id or status not in ['completed', 'in_consultation'] or has_cancellation_appointment or appointment_type_id.name != 'Order Cancel'"
+                        invisible="exchange_order_id or not sale_order_id or status not in ['completed', 'in_consultation'] or has_cancellation_appointment or appointment_type_id.name == 'Order Cancel'"
                         help="Create a cancellation appointment for this order"/>
                 
                 <!-- Process Cancellation button (shows on cancellation appointment) -->

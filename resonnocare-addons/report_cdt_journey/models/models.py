@@ -1337,6 +1337,11 @@ class CdtJourneyReportWizard(models.TransientModel):
             'Vikas Jha <Vikas.jha@resonnocare.com>', 
             'Gaurav Kuthiala <Gaurav.kuthiala@resonnocare.com>'
         ]
+
+        company = self.env.company
+        email_from = company.email_formatted or company.email or company.partner_id.email or ''
+        if not email_from:
+            email_from = self.env.user.email_formatted or 'no-reply@yourcompany.com'
         subject = f"CDT Journey Report - {file_name}"
         body = (
             "<p>Hello,</p>"
@@ -1347,6 +1352,7 @@ class CdtJourneyReportWizard(models.TransientModel):
         mail = self.env['mail.mail'].create({
             'subject': subject,
             'body_html': body,
+            'email_from': email_from,
             'email_to': ','.join(emails),
             'attachment_ids': [(4, attachment.id)],
         })
