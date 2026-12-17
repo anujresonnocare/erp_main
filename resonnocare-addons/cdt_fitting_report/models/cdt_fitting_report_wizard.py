@@ -631,7 +631,7 @@ class CdtFittingReportWizard(models.TransientModel):
                 'date_from': date(today.year, 1, 1),
                 'date_to': today,
                 'report_type': 'ytd',
-                'file_name': 'CDT_Journey_Report',
+                'file_name': 'CDT_fitting_Report',
             })
         self.ensure_one()
 
