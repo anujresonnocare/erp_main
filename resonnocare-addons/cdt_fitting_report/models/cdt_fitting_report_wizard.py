@@ -151,7 +151,7 @@ class CdtFittingReportWizard(models.TransientModel):
         return {
             'qty': sum(m['qty'] or 0 for m in metrics_list),
             'gross_mrp': sum(m['gross_mrp'] or 0 for m in metrics_list),
-            'discount_pct': sum(m['discount_pct'] or 0 for m in metrics_list),
+            'discount_pct': metrics_list[0]['discount_pct'] if metrics_list else 0.0,
             'discount_amt': sum(m['discount_amt'] or 0 for m in metrics_list),
             'sale': sum(m['sale'] or 0 for m in metrics_list),
         }
