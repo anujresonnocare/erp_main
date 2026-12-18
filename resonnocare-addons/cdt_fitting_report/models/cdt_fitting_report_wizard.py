@@ -31,7 +31,7 @@ class CdtFittingReportWizard(models.TransientModel):
         ('pdf', 'PDF'),
         ('both', 'Both')
     ], string='Report Format', default='excel', required=True)
-    file_name = fields.Char(string='File Name', default='CDT_Fitting_Report')
+    file_name = fields.Char(string='File Name', default='Fitting / Pending Fitting report')
 
     # ------------------------------------------------------------------ #
     #  ONCHANGE                                                          #
@@ -40,7 +40,7 @@ class CdtFittingReportWizard(models.TransientModel):
     def _onchange_report_type(self):
         today = fields.Date.today()
         if self.report_type == 'ytd':
-            self.date_from = date(today.year, 1, 1)
+            self.date_from = date(today.year, 4, 1)
             self.date_to = today
         elif self.report_type == 'mtd':
             self.date_from = date(today.year, today.month, 1)
@@ -79,7 +79,7 @@ class CdtFittingReportWizard(models.TransientModel):
     def _compute_date_range_for_type(self, rtype):
         today = fields.Date.today()
         if rtype == 'ytd':
-            return date(today.year, 1, 1), today
+            return date(today.year, 4, 1), today
         elif rtype == 'mtd':
             return date(today.year, today.month, 1), today
         elif rtype == 'wtd':
@@ -339,6 +339,42 @@ class CdtFittingReportWizard(models.TransientModel):
                 'bold': True, 'font_size': 12, 'bg_color': '#4472C4',
                 'font_color': 'white', 'border': 1, 'align': 'left'
             }),
+
+            # ---------------------------------------------------------- #
+            #  PER-METRIC-GROUP HEADER FORMATS (distinct color each)     #
+            # ---------------------------------------------------------- #
+            'metric_header': {
+                # Opening Pending Fitting -> Green
+                'opening_pending': workbook.add_format({
+                    'bold': True, 'text_wrap': True, 'valign': 'vcenter',
+                    'align': 'center', 'fg_color': '#A9D08E',
+                    'font_color': 'black', 'border': 1, 'font_size': 11
+                }),
+                # Prescription Details -> Light Blue
+                'prescription': workbook.add_format({
+                    'bold': True, 'text_wrap': True, 'valign': 'vcenter',
+                    'align': 'center', 'fg_color': '#9BC2E6',
+                    'font_color': 'black', 'border': 1, 'font_size': 11
+                }),
+                # Cancellation Details -> Orange
+                'cancellation': workbook.add_format({
+                    'bold': True, 'text_wrap': True, 'valign': 'vcenter',
+                    'align': 'center', 'fg_color': '#F4B084',
+                    'font_color': 'black', 'border': 1, 'font_size': 11
+                }),
+                # Fitting Details -> Light Green
+                'fitting': workbook.add_format({
+                    'bold': True, 'text_wrap': True, 'valign': 'vcenter',
+                    'align': 'center', 'fg_color': '#C6E0B4',
+                    'font_color': 'black', 'border': 1, 'font_size': 11
+                }),
+                # Pending Fitting Details -> Yellow
+                'pending_fitting': workbook.add_format({
+                    'bold': True, 'text_wrap': True, 'valign': 'vcenter',
+                    'align': 'center', 'fg_color': '#FFD966',
+                    'font_color': 'black', 'border': 1, 'font_size': 11
+                }),
+            },
         }
 
     # ------------------------------------------------------------------ #
@@ -362,6 +398,7 @@ class CdtFittingReportWizard(models.TransientModel):
         clinic_hdr_fmt = formats['clinic_hdr']
         asm_hdr_fmt = formats['asm_hdr']
         region_hdr_fmt = formats['region_hdr']
+        metric_header_fmts = formats.get('metric_header', {})
 
         base_headers = [
             'Store Name', 'StoreCode', 'City', 'State',
@@ -393,10 +430,12 @@ class CdtFittingReportWizard(models.TransientModel):
             worksheet.merge_range(1, c, 2, c, h, header_sub)
             worksheet.set_column(c, c, 18 if c != 12 else 35)
 
+        # --- Metric group headers (main table) with per-group colors --- #
         col = len(base_headers)
-        for group_title, _key in metric_groups:
+        for group_title, key in metric_groups:
+            grp_fmt = metric_header_fmts.get(key, header_top)
             worksheet.merge_range(1, col, 1, col + len(metric_headers) - 1,
-                                  group_title, header_top)
+                                  group_title, grp_fmt)
             for i, mh in enumerate(metric_headers):
                 worksheet.write(2, col + i, mh, header_sub)
                 w = 10 if mh in ('Qty', 'Discount (%)') else 15
@@ -530,11 +569,13 @@ class CdtFittingReportWizard(models.TransientModel):
         worksheet.merge_range(row, 0, row + 1, 0, 'Region', header_sub)
         worksheet.merge_range(row, 1, row + 1, 1, 'Area Business Manager', header_sub)
 
+        # --- Metric group headers (summary table) with per-group colors --- #
         col = 2
-        for group_title, _key in sum_metric_groups:
+        for group_title, key in sum_metric_groups:
+            grp_fmt = metric_header_fmts.get(key, header_top)
             worksheet.merge_range(row, col, row,
                                   col + len(sum_metric_headers) - 1,
-                                  group_title, header_top)
+                                  group_title, grp_fmt)
             col += len(sum_metric_headers)
         row += 1
 
@@ -622,16 +663,16 @@ class CdtFittingReportWizard(models.TransientModel):
         }
 
     # ------------------------------------------------------------------ #
-    #  NEW: ALL REPORT TYPES IN ONE WORKBOOK + EMAIL (NO CUSTOM)         #
+    #  ALL REPORT TYPES IN ONE WORKBOOK + EMAIL (NO CUSTOM)              #
     # ------------------------------------------------------------------ #
     def action_generate_all_reports_and_email(self):
         if not self:
             today = fields.Date.today()
             self = self.create({
-                'date_from': date(today.year, 1, 1),
+                'date_from': date(today.year, 4, 1),
                 'date_to': today,
                 'report_type': 'ytd',
-                'file_name': 'CDT_fitting_Report',
+                'file_name': 'Fitting / Pending Fitting report',
             })
         self.ensure_one()
 
@@ -658,7 +699,7 @@ class CdtFittingReportWizard(models.TransientModel):
             rows = self._get_all_appointments()
 
             if not rows:
-                # Write an empty sheet or skip? We skip so we don't crash on no data
+                # Skip so we don't crash on no data
                 continue
 
             self._write_sheet_to_workbook(workbook, sheet_name, rows, formats)
@@ -695,10 +736,11 @@ class CdtFittingReportWizard(models.TransientModel):
 
     def _send_report_email(self, attachment, file_name):
         emails = [
-            'Samit Verma <Samit.verma@resonnocare.com>','Subhash Jha <subhash.jha@resonnocare.com>', 
+            'Samit Verma <Samit.verma@resonnocare.com>',
+            'Subhash Jha <subhash.jha@resonnocare.com>',
             'Nisheta Malhotra <Nisheta.Malhotra@resonnocare.com>',
-            'Akhil Darbari <Akhil.Darbari@resonnocare.com>', 
-            'Vikas Jha <Vikas.jha@resonnocare.com>', 
+            'Akhil Darbari <Akhil.Darbari@resonnocare.com>',
+            'Vikas Jha <Vikas.jha@resonnocare.com>',
             'Gaurav Kuthiala <Gaurav.kuthiala@resonnocare.com>'
         ]
 

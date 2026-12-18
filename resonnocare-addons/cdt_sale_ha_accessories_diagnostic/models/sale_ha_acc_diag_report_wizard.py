@@ -872,15 +872,14 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
         if not self:
             today = fields.Date.today()
             self = self.create({
-                'date_from': date(today.year, 1, 1),
+                'date_from': date(today.year, 4, 1),
                 'date_to': today,
                 'report_type': 'ytd',
-                'file_name': 'CDT_Journey_Report',
+                'file_name': 'CDT_Sale_HA_Accessories_Diagnostic_Report',
             })
         self.ensure_one()
 
         all_types = [
-            ('ytd', 'YTD'),
             ('mtd', 'MTD'),
             ('wtd', 'WTD'),
             ('yday', 'YDAY'),
