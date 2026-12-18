@@ -58,7 +58,7 @@ class CdtFittingReportWizard(models.TransientModel):
             self.date_to = False
 
     # ------------------------------------------------------------------ #
-    #  ENTRY POINT (EXISTING)                                            #
+    #  ENTRY POINT                                                       #
     # ------------------------------------------------------------------ #
     def generate_report(self):
         self.ensure_one()
@@ -114,7 +114,7 @@ class CdtFittingReportWizard(models.TransientModel):
         Use the `discount` field (Discount (%) from sale.order.line) directly.
         """
         discount_percent = line.discount or 0.0
-        discount_amount = line.discount_fixed or 0.0
+        discount_amount = (gross_mrp * discount_percent) / 100.0
         return discount_percent, discount_amount
 
     def _is_ha_product(self, line):
@@ -187,13 +187,39 @@ class CdtFittingReportWizard(models.TransientModel):
 
         appointments = self.env['resonnocare.appointment'].search(domain)
 
+        # Filter out cancelled appointments completely
+        appointments = appointments.filtered(lambda a: a.status != 'cancelled')
+
+        # Identify appointments that have a linked COMPLETED fitting appointment.
+        # Only if the linked fitting is completed do we skip the parent Device Sale row,
+        # so that only the Fitting row shows up under Fitting Details.
+        appt_ids_with_completed_fitting = set()
+        for appt in appointments:
+            if appt.fitting_appointment_ids:
+                completed_fittings = appt.fitting_appointment_ids.filtered(
+                    lambda f: f.status == 'completed' and f.status != 'cancelled'
+                )
+                if completed_fittings:
+                    appt_ids_with_completed_fitting.add(appt.id)
+
+            if hasattr(appt, 'original_appointment_id') and appt.original_appointment_id:
+                if appt.status == 'completed' and (fitting_type and appt.appointment_type_id.id == fitting_type.id):
+                    appt_ids_with_completed_fitting.add(appt.original_appointment_id.id)
+
         result = []
         for appt in appointments:
-            if appt.status in ('no_show', 'cancelled'):
+            if appt.status == 'cancelled':
                 continue
 
             is_fitting = (fitting_type and appt.appointment_type_id.id == fitting_type.id)
             is_cancel = (cancel_type and appt.appointment_type_id.id == cancel_type.id)
+
+            # Skip non-fitting (e.g., Device Sale) appointment ONLY if it has a
+            # linked COMPLETED fitting appointment.
+            # If the linked fitting is NOT completed, do NOT skip it -> it will go
+            # into Pending Fitting Details (and NOT Fitting Details).
+            if not is_fitting and not is_cancel and appt.id in appt_ids_with_completed_fitting:
+                continue
 
             if is_cancel:
                 sale_order = getattr(appt, 'return_order_id', False)
@@ -222,7 +248,7 @@ class CdtFittingReportWizard(models.TransientModel):
                 fitting_appt = appt
             elif appt.fitting_appointment_ids:
                 completed_fittings = appt.fitting_appointment_ids.filtered(
-                    lambda f: f.status == 'completed'
+                    lambda f: f.status == 'completed' and f.status != 'cancelled'
                 )
                 if completed_fittings:
                     fitting_appt = completed_fittings[0]
@@ -238,14 +264,18 @@ class CdtFittingReportWizard(models.TransientModel):
                     m = self._line_metrics(line)
                     bucket_cancel.append(self._negate_metrics(m))
             elif is_fitting and appt.status == 'completed':
+                # Fitting is completed -> goes into Fitting Details
                 for line in ha_lines:
                     bucket_fitting.append(self._line_metrics(line))
             else:
+                # If this is a Device Sale (or other non-fitting) appointment whose
+                # fitting is NOT completed (or no fitting yet), it goes to Pending Fitting
+                # and NOT into Fitting Details.
                 has_completed_fitting = False
                 if appt.fitting_appointment_ids:
                     has_completed_fitting = bool(
                         appt.fitting_appointment_ids.filtered(
-                            lambda f: f.status == 'completed'
+                            lambda f: f.status == 'completed' and f.status != 'cancelled'
                         )
                     )
                 if not has_completed_fitting:
@@ -416,7 +446,6 @@ class CdtFittingReportWizard(models.TransientModel):
         metric_headers = ['Qty', 'Gross MRP (Rs.)', 'Discount (%)',
                           'Discount Amt (Rs.)', 'Gross Sale (Rs.)']
 
-        # Extra columns under Fitting Details
         fitting_extra_headers = ['Fitting Date', 'Fitting Month']
         fitting_extra_count = len(fitting_extra_headers)
 
@@ -438,15 +467,12 @@ class CdtFittingReportWizard(models.TransientModel):
             worksheet.merge_range(1, c, 2, c, h, header_sub)
             worksheet.set_column(c, c, 18 if c != 12 else 35)
 
-        # --- Metric group headers (main table) with per-group colors --- #
         col = len(base_headers)
-        fitting_extra_start_col = None
         for group_title, key in metric_groups:
             grp_fmt = metric_header_fmts.get(key, header_top)
             group_col_count = len(metric_headers)
             if key == 'fitting':
                 group_col_count += fitting_extra_count
-                fitting_extra_start_col = col + len(metric_headers)
 
             worksheet.merge_range(1, col, 1, col + group_col_count - 1,
                                   group_title, grp_fmt)
@@ -498,7 +524,6 @@ class CdtFittingReportWizard(models.TransientModel):
                 m = r[key]
                 worksheet.write(row, col_i, m['qty'] or 0, number_format)
                 worksheet.write(row, col_i + 1, m['gross_mrp'] or 0, currency_format)
-                # m['discount_pct'] is already a percentage value (e.g. 10.5)
                 worksheet.write(row, col_i + 2,
                                 (m['discount_pct'] or 0) / 100.0,
                                 percent_format)
@@ -531,7 +556,6 @@ class CdtFittingReportWizard(models.TransientModel):
                 worksheet.write(row, col_i + 4, sale, fmt)
 
                 if key == 'fitting':
-                    # Fitting Date / Fitting Month cells blank in total rows
                     worksheet.write(row, col_i + 5, '', fmt)
                     worksheet.write(row, col_i + 6, '', fmt)
                     col_i += len(metric_headers) + fitting_extra_count
