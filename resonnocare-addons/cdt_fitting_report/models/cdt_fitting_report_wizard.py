@@ -111,10 +111,15 @@ class CdtFittingReportWizard(models.TransientModel):
 
     def _calculate_discount(self, line, gross_mrp):
         """
-        Use the `discount` field (Discount (%) from sale.order.line) directly.
+        Use `sale.order.line.discount` (Discount %) directly.
+        `line.discount` is stored as a percentage number (e.g. 10.0 for 10%).
         """
         discount_percent = line.discount or 0.0
         discount_amount = (gross_mrp * discount_percent) / 100.0
+        _logger.debug(
+            "Line %s: discount field=%s, gross_mrp=%s, discount_amount=%s",
+            line.id, discount_percent, gross_mrp, discount_amount
+        )
         return discount_percent, discount_amount
 
     def _is_ha_product(self, line):
@@ -416,7 +421,6 @@ class CdtFittingReportWizard(models.TransientModel):
         metric_headers = ['Qty', 'Gross MRP (Rs.)', 'Discount (%)',
                           'Discount Amt (Rs.)', 'Gross Sale (Rs.)']
 
-        # Extra columns under Fitting Details
         fitting_extra_headers = ['Fitting Date', 'Fitting Month']
         fitting_extra_count = len(fitting_extra_headers)
 
@@ -438,15 +442,12 @@ class CdtFittingReportWizard(models.TransientModel):
             worksheet.merge_range(1, c, 2, c, h, header_sub)
             worksheet.set_column(c, c, 18 if c != 12 else 35)
 
-        # --- Metric group headers (main table) with per-group colors --- #
         col = len(base_headers)
-        fitting_extra_start_col = None
         for group_title, key in metric_groups:
             grp_fmt = metric_header_fmts.get(key, header_top)
             group_col_count = len(metric_headers)
             if key == 'fitting':
                 group_col_count += fitting_extra_count
-                fitting_extra_start_col = col + len(metric_headers)
 
             worksheet.merge_range(1, col, 1, col + group_col_count - 1,
                                   group_title, grp_fmt)
@@ -498,7 +499,7 @@ class CdtFittingReportWizard(models.TransientModel):
                 m = r[key]
                 worksheet.write(row, col_i, m['qty'] or 0, number_format)
                 worksheet.write(row, col_i + 1, m['gross_mrp'] or 0, currency_format)
-                # m['discount_pct'] is already a percentage value (e.g. 10.5)
+                # m['discount_pct'] already holds the percentage value from line.discount (e.g. 10 for 10%)
                 worksheet.write(row, col_i + 2,
                                 (m['discount_pct'] or 0) / 100.0,
                                 percent_format)
@@ -531,7 +532,6 @@ class CdtFittingReportWizard(models.TransientModel):
                 worksheet.write(row, col_i + 4, sale, fmt)
 
                 if key == 'fitting':
-                    # Fitting Date / Fitting Month cells blank in total rows
                     worksheet.write(row, col_i + 5, '', fmt)
                     worksheet.write(row, col_i + 6, '', fmt)
                     col_i += len(metric_headers) + fitting_extra_count
