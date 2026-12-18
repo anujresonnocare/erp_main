@@ -526,10 +526,7 @@ class PaymentDetailsExcelWizard(models.TransientModel):
             raise ValidationError(_('xlsxwriter library is not installed.'))
 
         all_types = [
-            ('ytd', 'YTD'),
-            ('mtd', 'MTD'),
-            ('wtd', 'WTD'),
-            ('yday', 'YDAY'),
+            ('ytd', 'B2C')
         ]
 
         output = io.BytesIO()
@@ -587,7 +584,8 @@ class PaymentDetailsExcelWizard(models.TransientModel):
             'Nisheta Malhotra <Nisheta.Malhotra@resonnocare.com>',
             'Akhil Darbari <Akhil.Darbari@resonnocare.com>', 
             'Vikas Jha <Vikas.jha@resonnocare.com>', 
-            'Gaurav Kuthiala <Gaurav.kuthiala@resonnocare.com>'
+            'Gaurav Kuthiala <Gaurav.kuthiala@resonnocare.com>',
+            'Prachi Srivastava <Prachi.srivastava@resonnocare.com>'
         ]
         company = self.env.company
         email_from = company.email_formatted or company.email or company.partner_id.email or ''

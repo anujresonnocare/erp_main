@@ -110,26 +110,11 @@ class CdtFittingReportWizard(models.TransientModel):
         )
 
     def _calculate_discount(self, line, gross_mrp):
-        discount_percent = 0.0
-        discount_amount = 0.0
-
-        list_price = line.product_id.lst_price or line.price_unit
-        unit_price = line.price_unit
-        quantity = line.product_uom_qty
-
-        if hasattr(line, 'discount_type'):
-            if line.discount_type == 'percent':
-                discount_percent = line.discount or 0.0
-                discount_amount = (gross_mrp * discount_percent) / 100
-            elif line.discount_type == 'fixed':
-                discount_fixed = line.discount_fixed or 0.0
-                discount_amount = discount_fixed
-                discount_percent = (discount_amount / gross_mrp * 100) if gross_mrp > 0 else 0.0
-        else:
-            if list_price > 0 and unit_price < list_price:
-                discount_percent = ((list_price - unit_price) / list_price) * 100
-                discount_amount = gross_mrp - (quantity * unit_price)
-
+        """
+        Use the `discount` field (Discount (%) from sale.order.line) directly.
+        """
+        discount_percent = line.discount or 0.0
+        discount_amount = (gross_mrp * discount_percent) / 100.0
         return discount_percent, discount_amount
 
     def _is_ha_product(self, line):
@@ -230,6 +215,24 @@ class CdtFittingReportWizard(models.TransientModel):
             bucket_fitting = []
             bucket_pending = []
 
+            # Determine Fitting Date
+            fitting_date = False
+            fitting_appt = False
+            if is_fitting and appt.status == 'completed':
+                fitting_appt = appt
+            elif appt.fitting_appointment_ids:
+                completed_fittings = appt.fitting_appointment_ids.filtered(
+                    lambda f: f.status == 'completed'
+                )
+                if completed_fittings:
+                    fitting_appt = completed_fittings[0]
+
+            if fitting_appt:
+                fitting_date = getattr(fitting_appt, 'appointment_date', False) or \
+                               getattr(fitting_appt, 'date', False)
+
+            fitting_month = fitting_date.strftime('%B %Y') if fitting_date else ''
+
             if is_cancel:
                 for line in ha_lines:
                     m = self._line_metrics(line)
@@ -259,6 +262,8 @@ class CdtFittingReportWizard(models.TransientModel):
                 'sale_order': sale_order,
                 'clinic': appt.clinic_id,
                 'date': appt.appointment_date,
+                'fitting_date': fitting_date,
+                'fitting_month': fitting_month,
                 'audiologist': appt.audiologist_id.name or '',
                 'patient_code': appt.patient_id.patient_id or '',
                 'patient_name': appt.patient_id.name or '',
@@ -344,31 +349,26 @@ class CdtFittingReportWizard(models.TransientModel):
             #  PER-METRIC-GROUP HEADER FORMATS (distinct color each)     #
             # ---------------------------------------------------------- #
             'metric_header': {
-                # Opening Pending Fitting -> Green
                 'opening_pending': workbook.add_format({
                     'bold': True, 'text_wrap': True, 'valign': 'vcenter',
                     'align': 'center', 'fg_color': '#A9D08E',
                     'font_color': 'black', 'border': 1, 'font_size': 11
                 }),
-                # Prescription Details -> Light Blue
                 'prescription': workbook.add_format({
                     'bold': True, 'text_wrap': True, 'valign': 'vcenter',
                     'align': 'center', 'fg_color': '#9BC2E6',
                     'font_color': 'black', 'border': 1, 'font_size': 11
                 }),
-                # Cancellation Details -> Orange
                 'cancellation': workbook.add_format({
                     'bold': True, 'text_wrap': True, 'valign': 'vcenter',
                     'align': 'center', 'fg_color': '#F4B084',
                     'font_color': 'black', 'border': 1, 'font_size': 11
                 }),
-                # Fitting Details -> Light Green
                 'fitting': workbook.add_format({
                     'bold': True, 'text_wrap': True, 'valign': 'vcenter',
                     'align': 'center', 'fg_color': '#C6E0B4',
                     'font_color': 'black', 'border': 1, 'font_size': 11
                 }),
-                # Pending Fitting Details -> Yellow
                 'pending_fitting': workbook.add_format({
                     'bold': True, 'text_wrap': True, 'valign': 'vcenter',
                     'align': 'center', 'fg_color': '#FFD966',
@@ -403,7 +403,7 @@ class CdtFittingReportWizard(models.TransientModel):
         base_headers = [
             'Store Name', 'StoreCode', 'City', 'State',
             'Area Business Manager', 'Cluster', 'Region',
-            'Date', 'Audiologist', 'Patient Code', 'Patient Name',
+            'Prescription Date', 'Audiologist', 'Patient Code', 'Patient Name',
             'Patient Source', 'Description Of Item',
         ]
         metric_groups = [
@@ -416,7 +416,15 @@ class CdtFittingReportWizard(models.TransientModel):
         metric_headers = ['Qty', 'Gross MRP (Rs.)', 'Discount (%)',
                           'Discount Amt (Rs.)', 'Gross Sale (Rs.)']
 
-        total_cols = len(base_headers) + len(metric_groups) * len(metric_headers)
+        # Extra columns under Fitting Details
+        fitting_extra_headers = ['Fitting Date', 'Fitting Month']
+        fitting_extra_count = len(fitting_extra_headers)
+
+        total_cols = (
+            len(base_headers)
+            + len(metric_groups) * len(metric_headers)
+            + fitting_extra_count
+        )
 
         title = (f'Fitting / Device Sale / Cancellation Report  '
                  f'{self.date_from:%d %b %Y} - {self.date_to:%d %b %Y}')
@@ -432,15 +440,32 @@ class CdtFittingReportWizard(models.TransientModel):
 
         # --- Metric group headers (main table) with per-group colors --- #
         col = len(base_headers)
+        fitting_extra_start_col = None
         for group_title, key in metric_groups:
             grp_fmt = metric_header_fmts.get(key, header_top)
-            worksheet.merge_range(1, col, 1, col + len(metric_headers) - 1,
+            group_col_count = len(metric_headers)
+            if key == 'fitting':
+                group_col_count += fitting_extra_count
+                fitting_extra_start_col = col + len(metric_headers)
+
+            worksheet.merge_range(1, col, 1, col + group_col_count - 1,
                                   group_title, grp_fmt)
+
             for i, mh in enumerate(metric_headers):
                 worksheet.write(2, col + i, mh, header_sub)
                 w = 10 if mh in ('Qty', 'Discount (%)') else 15
                 worksheet.set_column(col + i, col + i, w)
-            col += len(metric_headers)
+
+            if key == 'fitting':
+                for j, eh in enumerate(fitting_extra_headers):
+                    worksheet.write(2, col + len(metric_headers) + j, eh, header_sub)
+                    worksheet.set_column(
+                        col + len(metric_headers) + j,
+                        col + len(metric_headers) + j,
+                        14 if eh == 'Fitting Date' else 13
+                    )
+
+            col += group_col_count
 
         row = 3
 
@@ -473,12 +498,21 @@ class CdtFittingReportWizard(models.TransientModel):
                 m = r[key]
                 worksheet.write(row, col_i, m['qty'] or 0, number_format)
                 worksheet.write(row, col_i + 1, m['gross_mrp'] or 0, currency_format)
+                # m['discount_pct'] is already a percentage value (e.g. 10.5)
                 worksheet.write(row, col_i + 2,
-                                (m['discount_pct'] / 100) if m['discount_pct'] else 0,
+                                (m['discount_pct'] or 0) / 100.0,
                                 percent_format)
                 worksheet.write(row, col_i + 3, m['discount_amt'] or 0, currency_format)
                 worksheet.write(row, col_i + 4, m['sale'] or 0, currency_format)
-                col_i += len(metric_headers)
+
+                if key == 'fitting':
+                    worksheet.write(row, col_i + 5,
+                                    r.get('fitting_date') or '', date_format)
+                    worksheet.write(row, col_i + 6,
+                                    r.get('fitting_month') or '', text_format)
+                    col_i += len(metric_headers) + fitting_extra_count
+                else:
+                    col_i += len(metric_headers)
             row += 1
 
         def write_total_row(label, entries, fmt):
@@ -495,7 +529,14 @@ class CdtFittingReportWizard(models.TransientModel):
                 worksheet.write(row, col_i + 2, '', fmt)
                 worksheet.write(row, col_i + 3, disc, fmt)
                 worksheet.write(row, col_i + 4, sale, fmt)
-                col_i += len(metric_headers)
+
+                if key == 'fitting':
+                    # Fitting Date / Fitting Month cells blank in total rows
+                    worksheet.write(row, col_i + 5, '', fmt)
+                    worksheet.write(row, col_i + 6, '', fmt)
+                    col_i += len(metric_headers) + fitting_extra_count
+                else:
+                    col_i += len(metric_headers)
             row += 1
 
         def write_section_hdr(label, fmt):
@@ -569,7 +610,6 @@ class CdtFittingReportWizard(models.TransientModel):
         worksheet.merge_range(row, 0, row + 1, 0, 'Region', header_sub)
         worksheet.merge_range(row, 1, row + 1, 1, 'Area Business Manager', header_sub)
 
-        # --- Metric group headers (summary table) with per-group colors --- #
         col = 2
         for group_title, key in sum_metric_groups:
             grp_fmt = metric_header_fmts.get(key, header_top)
@@ -699,7 +739,6 @@ class CdtFittingReportWizard(models.TransientModel):
             rows = self._get_all_appointments()
 
             if not rows:
-                # Skip so we don't crash on no data
                 continue
 
             self._write_sheet_to_workbook(workbook, sheet_name, rows, formats)
