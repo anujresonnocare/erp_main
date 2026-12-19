@@ -1104,105 +1104,151 @@ class CdtJourneyReportWizard(models.TransientModel):
                 for p in self.RATIO_PREFIXES
             )
 
-        row = DATA_START_ROW
-        am_groups = {}
-        for clinic in clinics:
-            am_name = clinic.area_manager_id.name if clinic.area_manager_id else 'Unassigned'
-            region_name = clinic.region or 'Unassigned'
-            am_groups.setdefault((am_name, region_name), []).append(clinic)
-
-        region_overall = {}
-        grand_overall = self._empty_metrics(all_keys)
-
-        for (am_name, region_name), group_clinics in sorted(am_groups.items()):
-            ws.merge_range(row, 0, row, total_cols - 1,
-                           f'AM: {am_name}  |  Region: {region_name}', am_header_format)
-            row += 1
-
-            am_metrics = self._empty_metrics(all_keys)
-
-            for clinic in group_clinics:
-                raw = self._compute_clinic_metrics(clinic, source_map, all_keys)
-
-                for k, v in raw.items():
-                    if not isinstance(v, (int, float)):
-                        continue
-                    if _is_ratio(k):
-                        continue
-                    if k in am_metrics:
-                        am_metrics[k] += v
-                    if k in grand_overall:
-                        grand_overall[k] += v
-
-                ws.write(row, 0, clinic.name or '', text_left_format)
-                ws.write(row, 1, clinic.clinic_code or '', text_format)
-                ws.write(row, 2, clinic.city or '', text_format)
-                ws.write(row, 3, clinic.state_id.name if clinic.state_id else '', text_format)
-                ws.write(row, 4, clinic.area_manager_id.name if clinic.area_manager_id else '', text_format)
-                ws.write(row, 5, clinic.region or '', text_format)
-                ws.write(row, 6, clinic.clinic_type or '', text_format)
-                ws.write(row, 7, clinic.go_live_date, date_format)
-                ws.write(row, 8, clinic.clinic_version or '', text_format)
-
-                for prefix, info in metric_start_cols.items():
-                    fmt_type = info['fmt_type']
-                    if info.get('single'):
-                        val = raw.get(overall_map.get(prefix, ''), 0)
-                        self._write_cell(ws, row, info['overall'], val, fmt_type, formats)
-                    else:
-                        for key, c in info['children'].items():
-                            val = raw.get(f'{prefix}_{key}', 0)
-                            self._write_cell(ws, row, c, val, fmt_type, formats)
-                        overall_val = raw.get(overall_map.get(prefix, ''), 0)
-                        self._write_cell(ws, row, info['overall'], overall_val, fmt_type, formats)
-
-                ws.write(row, opening_date_col, clinic.go_live_date, date_format)
-                ws.write(row, closed_date_col, '', date_format)
-                row += 1
-
-            self._recalc_derived(am_metrics, all_keys)
-            ws.write(row, 0, f'{am_name} Total', total_left_format)
-            for i in range(1, 9):
-                ws.write(row, i, '', total_format)
-            self._write_total_metrics(ws, row, am_metrics, metric_start_cols,
-                                      overall_map, 'total', formats)
-            ws.write(row, opening_date_col, '', total_format)
-            ws.write(row, closed_date_col, '', total_format)
-            row += 1
-
-            if region_name not in region_overall:
-                region_overall[region_name] = self._empty_metrics(all_keys)
-            for k, v in am_metrics.items():
+        def _accumulate(target, source):
+            for k, v in source.items():
                 if not isinstance(v, (int, float)):
                     continue
                 if _is_ratio(k):
                     continue
-                if k in region_overall[region_name]:
-                    region_overall[region_name][k] += v
+                if k in target:
+                    target[k] += v
 
-        row += 1
-        ws.merge_range(row, 0, row, total_cols - 1, 'REGION TOTALS', parent_header_format)
-        row += 1
-        for region_name, reg_metrics in sorted(region_overall.items()):
-            self._recalc_derived(reg_metrics, all_keys)
-            ws.write(row, 0, f'{region_name} Total', region_total_left_format)
-            for i in range(1, 9):
-                ws.write(row, i, '', region_total_format)
-            self._write_total_metrics(ws, row, reg_metrics, metric_start_cols,
-                                      overall_map, 'region', formats)
-            ws.write(row, opening_date_col, '', region_total_format)
-            ws.write(row, closed_date_col, '', region_total_format)
+        def _write_clinic_row(clinic, raw):
+            nonlocal row
+            ws.write(row, 0, clinic.name or '', text_left_format)
+            ws.write(row, 1, clinic.clinic_code or '', text_format)
+            ws.write(row, 2, clinic.city or '', text_format)
+            ws.write(row, 3, clinic.state_id.name if clinic.state_id else '', text_format)
+            ws.write(row, 4, clinic.area_manager_id.name if clinic.area_manager_id else '', text_format)
+            ws.write(row, 5, clinic.region or '', text_format)
+            ws.write(row, 6, clinic.clinic_type or '', text_format)
+            ws.write(row, 7, clinic.go_live_date, date_format)
+            ws.write(row, 8, clinic.clinic_version or '', text_format)
+
+            for prefix, info in metric_start_cols.items():
+                fmt_type = info['fmt_type']
+                if info.get('single'):
+                    val = raw.get(overall_map.get(prefix, ''), 0)
+                    self._write_cell(ws, row, info['overall'], val, fmt_type, formats)
+                else:
+                    for key, c in info['children'].items():
+                        val = raw.get(f'{prefix}_{key}', 0)
+                        self._write_cell(ws, row, c, val, fmt_type, formats)
+                    overall_val = raw.get(overall_map.get(prefix, ''), 0)
+                    self._write_cell(ws, row, info['overall'], overall_val, fmt_type, formats)
+
+            ws.write(row, opening_date_col, clinic.go_live_date, date_format)
+            ws.write(row, closed_date_col, '', date_format)
             row += 1
 
+        def _write_total_row(label, metrics, style_key):
+            nonlocal row
+            if style_key == 'total':
+                left_fmt = total_left_format
+                cell_fmt = total_format
+            elif style_key == 'region':
+                left_fmt = region_total_left_format
+                cell_fmt = region_total_format
+            else:
+                left_fmt = india_total_left_format
+                cell_fmt = india_total_format
+
+            self._recalc_derived(metrics, all_keys)
+            ws.write(row, 0, label, left_fmt)
+            for i in range(1, 9):
+                ws.write(row, i, '', cell_fmt)
+            self._write_total_metrics(ws, row, metrics, metric_start_cols,
+                                      overall_map, style_key, formats)
+            ws.write(row, opening_date_col, '', cell_fmt)
+            ws.write(row, closed_date_col, '', cell_fmt)
+            row += 1
+
+        row = DATA_START_ROW
+        grand_overall = self._empty_metrics(all_keys)
+
+        # Group clinics by region -> AM
+        region_groups = {}
+        for clinic in clinics:
+            region_name = (clinic.region or 'Unassigned').strip()
+            am_name = clinic.area_manager_id.name if clinic.area_manager_id else 'Unassigned'
+            region_groups.setdefault(region_name, {})
+            region_groups[region_name].setdefault(am_name, []).append(clinic)
+
+        region_metrics = {}
+
+        def _process_region(region_name):
+            """Write one region block: AM groups + REGION TOTAL. Returns metrics."""
+            nonlocal row
+            if region_name not in region_groups:
+                return None
+
+            reg_metrics = self._empty_metrics(all_keys)
+            ams = region_groups[region_name]
+
+            for am_name in sorted(ams.keys()):
+                am_clinics = ams[am_name]
+                am_metrics = self._empty_metrics(all_keys)
+
+                ws.merge_range(
+                    row, 0, row, total_cols - 1,
+                    f'Region: {region_name}  |  Area Manager: {am_name}',
+                    am_header_format
+                )
+                row += 1
+
+                for clinic in sorted(am_clinics, key=lambda c: c.name or ''):
+                    raw = self._compute_clinic_metrics(clinic, source_map, all_keys)
+                    _accumulate(am_metrics, raw)
+                    _accumulate(grand_overall, raw)
+                    _write_clinic_row(clinic, raw)
+
+                _write_total_row(f'AM Total: {am_name}', am_metrics, 'total')
+                _accumulate(reg_metrics, am_metrics)
+
+            _write_total_row(f'REGION TOTAL - {region_name}', reg_metrics, 'region')
+            region_metrics[region_name] = reg_metrics
+            return reg_metrics
+
+        def _combine_metrics(names):
+            combined = self._empty_metrics(all_keys)
+            for n in names:
+                if n in region_metrics:
+                    _accumulate(combined, region_metrics[n])
+            return combined
+
+        # ---- Block 1: North, West, then North+West Total (Gaurav Kuthiala) ----
+        _process_region('North')
+        _process_region('West')
+
+        north_west = _combine_metrics(['North', 'West'])
+        if any(v for v in north_west.values() if isinstance(v, (int, float)) and v):
+            _write_total_row(
+                'Region: North + West Total - Gaurav Kuthiala',
+                north_west, 'region'
+            )
+
+        # ---- Block 2: South, East, then South+East Total (Vikas Jha) ----
+        _process_region('South')
+        _process_region('East')
+
+        south_east = _combine_metrics(['South', 'East'])
+        if any(v for v in south_east.values() if isinstance(v, (int, float)) and v):
+            _write_total_row(
+                'Region: South + East Total - Vikas Jha',
+                south_east, 'region'
+            )
+
+        # ---- Any other regions not in the above four ----
+        handled = {'North', 'West', 'South', 'East'}
+        for other_region in sorted(region_groups.keys()):
+            if other_region not in handled:
+                _process_region(other_region)
+
+        # ---- INDIA TOTAL ----
         row += 1
         ws.merge_range(row, 0, row, total_cols - 1, 'INDIA TOTAL', parent_header_format)
         row += 1
-        self._recalc_derived(grand_overall, all_keys)
-        ws.write(row, 0, 'India Total', india_total_left_format)
-        for i in range(1, 9):
-            ws.write(row, i, '', india_total_format)
-        self._write_total_metrics(ws, row, grand_overall, metric_start_cols,
-                                  overall_map, 'india', formats)
+        _write_total_row('India Total', grand_overall, 'india')
 
         ws.freeze_panes(DATA_START_ROW, 9)
 
@@ -1251,9 +1297,6 @@ class CdtJourneyReportWizard(models.TransientModel):
             'target': 'new'
         }
 
-    # =====================================================================
-    # NEW: ALL REPORT TYPES IN ONE WORKBOOK + EMAIL
-    # =====================================================================
     # =====================================================================
     # NEW: ALL REPORT TYPES IN ONE WORKBOOK + EMAIL (NO CUSTOM SHEET)
     # =====================================================================
@@ -1331,11 +1374,13 @@ class CdtJourneyReportWizard(models.TransientModel):
 
     def _send_report_email(self, attachment, file_name):
         emails = [
-            'Samit Verma <Samit.verma@resonnocare.com>','Subhash Jha <subhash.jha@resonnocare.com>', 
+            'Samit Verma <Samit.verma@resonnocare.com>',
+            'Subhash Jha <subhash.jha@resonnocare.com>',
             'Nisheta Malhotra <Nisheta.Malhotra@resonnocare.com>',
-            'Akhil Darbari <Akhil.Darbari@resonnocare.com>', 
-            'Vikas Jha <Vikas.jha@resonnocare.com>', 
-            'Gaurav Kuthiala <Gaurav.kuthiala@resonnocare.com>'
+            'Akhil Darbari <Akhil.Darbari@resonnocare.com>',
+            'Vikas Jha <Vikas.jha@resonnocare.com>',
+            'Gaurav Kuthiala <Gaurav.kuthiala@resonnocare.com>',
+            'Prachi Srivastava <Prachi.srivastava@resonnocare.com>',
         ]
 
         company = self.env.company
@@ -1346,7 +1391,7 @@ class CdtJourneyReportWizard(models.TransientModel):
         body = (
             "<p>Hello,</p>"
             "<p>Please find attached the consolidated CDT Journey Report "
-            "containing all report types (YTD, MTD, WTD, Yesterday, Custom).</p>"
+            "containing all report types (YTD, MTD, WTD, Yesterday).</p>"
             "<p>Regards,<br/>IT Team</p>"
         )
         mail = self.env['mail.mail'].create({

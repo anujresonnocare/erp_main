@@ -35,7 +35,7 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
     ], string='Report Format', default='excel', required=True)
     file_name = fields.Char(
         string='File Name',
-        default='CDT_Sale_HA_Accessories_Diagnostic_Report',
+        default='Sale_HA_Accessories_Diagnostic_Report',
     )
 
     # ------------------------------------------------------------------ #
@@ -875,7 +875,7 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
                 'date_from': date(today.year, 4, 1),
                 'date_to': today,
                 'report_type': 'ytd',
-                'file_name': 'CDT_Sale_HA_Accessories_Diagnostic_Report',
+                'file_name': 'Sale_HA_Accessories_Diagnostic_Report',
             })
         self.ensure_one()
 
@@ -951,6 +951,7 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
             'Akhil Darbari <Akhil.Darbari@resonnocare.com>', 
             'Vikas Jha <Vikas.jha@resonnocare.com>', 
             'Gaurav Kuthiala <Gaurav.kuthiala@resonnocare.com>'
+            'Prachi Srivastava <Prachi.srivastava@resonnocare.com>'
         ]
         company = self.env.company
         email_from = company.email_formatted or company.email or company.partner_id.email or ''

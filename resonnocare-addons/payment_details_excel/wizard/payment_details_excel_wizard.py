@@ -580,12 +580,13 @@ class PaymentDetailsExcelWizard(models.TransientModel):
 
     def _send_report_email(self, attachment, file_name):
         emails = [
-            'Samit Verma <Samit.verma@resonnocare.com>','Subhash Jha <subhash.jha@resonnocare.com>', 
+            'Samit Verma <Samit.verma@resonnocare.com>',
+            'Subhash Jha <subhash.jha@resonnocare.com>', 
             'Nisheta Malhotra <Nisheta.Malhotra@resonnocare.com>',
             'Akhil Darbari <Akhil.Darbari@resonnocare.com>', 
             'Vikas Jha <Vikas.jha@resonnocare.com>', 
             'Gaurav Kuthiala <Gaurav.kuthiala@resonnocare.com>',
-            'Prachi Srivastava <Prachi.srivastava@resonnocare.com>'
+            'Prachi Srivastava <Prachi.srivastava@resonnocare.com>',
         ]
         company = self.env.company
         email_from = company.email_formatted or company.email or company.partner_id.email or ''
