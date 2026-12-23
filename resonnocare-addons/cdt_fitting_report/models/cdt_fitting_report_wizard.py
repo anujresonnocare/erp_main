@@ -1070,7 +1070,7 @@ class CdtFittingReportWizard(models.TransientModel):
                     'patient_type': getattr(appt.patient_id, 'patient_type', '') or '',
                     'patient_source':appt.patient_id.ref_source.name if getattr(appt.patient_id, 'ref_source', False) else '',
                     'source_category': getattr(appt.patient_id, 'source_category', '') or '',
-                    'item_category': getattr(line.product_id.product_tmpl_id, 'item_category', '') or '',
+                    'item_category': getattr(line.product_id.product_tmpl_id, 'item_type', '') or '',
                     'hsn_code': self._cf_hsn_code(line.product_id),
                     'item_name': line.product_id.name,
                     'brand': self._cf_brand(line.product_id),
