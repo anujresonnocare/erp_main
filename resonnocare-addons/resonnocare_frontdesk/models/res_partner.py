@@ -291,6 +291,14 @@ class ResPartner(models.Model):
         help="Select the referral source. Only sources marked as 'Is Doctor',  will be shown.",
     )
 
+
+    @api.model
+    def default_get(self, fields_list):
+        res = super().default_get(fields_list)
+        if 'ref_source' in fields_list and not res.get('ref_source'):
+            res['ref_source'] = 16
+        return res
+
     type_of_service = fields.Selection(
         selection=[
             ('audiology', 'Audiology'),
