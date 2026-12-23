@@ -555,7 +555,6 @@ class DailyPrescriptionReportWizard(models.TransientModel):
 
 
 
-
     # ------------------------------------------------------------------ #
     #  NEW: PENDING PAYMENTS / PAYMENT MODE REPORT (SEPARATE)            #
     # ------------------------------------------------------------------ #
@@ -718,10 +717,6 @@ class DailyPrescriptionReportWizard(models.TransientModel):
             }),
             'cell': wb.add_format({'border': 1, 'valign': 'vcenter', 'text_wrap': True}),
             'num': wb.add_format({'border': 1, 'num_format': '#,##0.00', 'valign': 'vcenter'}),
-            'clinic_hdr': wb.add_format({'bold': True, 'bg_color': '#FCE4D6', 'border': 1}),
-            'clinic_total': wb.add_format({'bold': True, 'bg_color': '#FFF2CC', 'border': 1, 'num_format': '#,##0.00'}),
-            'am_total': wb.add_format({'bold': True, 'bg_color': '#E2EFDA', 'border': 1, 'num_format': '#,##0.00'}),
-            'region_total': wb.add_format({'bold': True, 'bg_color': '#9BC2E6', 'border': 1, 'num_format': '#,##0.00'}),
             'grand': wb.add_format({
                 'bold': True, 'bg_color': '#1F4E78', 'font_color': 'white',
                 'border': 1, 'num_format': '#,##0.00'
@@ -760,50 +755,23 @@ class DailyPrescriptionReportWizard(models.TransientModel):
         NUM_KEYS = ('pending_cash_amount', 'pending_digital_amount')
         row = 2
 
-        def _write_total(label, fmt, entries):
-            nonlocal row
-            pc = sum(e.get('pending_cash_amount') or 0.0 for e in entries)
-            pd = sum(e.get('pending_digital_amount') or 0.0 for e in entries)
-            ws.merge_range(row, 0, row, 9, label, fmt)
-            ws.write_number(row, 10, pc, fmt)
-            ws.write_number(row, 11, pd, fmt)
+        # ---- Flat data rows ----
+        for r in rows:
+            for c, (_h, _w, key) in enumerate(columns):
+                val = r.get(key)
+                if key in NUM_KEYS:
+                    ws.write_number(row, c, val or 0.0, formats['num'])
+                else:
+                    ws.write(row, c, val if val is not None else '', formats['cell'])
             row += 1
 
-        # Group by region -> AM -> clinic
-        tree = {}
-        for r in rows:
-            region = r.get('region') or 'Unassigned Region'
-            am = r.get('area_manager_name') or 'Unassigned AM'
-            clinic = r.get('clinic_name') or 'Unassigned Clinic'
-            tree.setdefault(region, {}).setdefault(am, {}).setdefault(clinic, []).append(r)
+        # ---- Grand total row only ----
+        pc = sum(r.get('pending_cash_amount') or 0.0 for r in rows)
+        pd = sum(r.get('pending_digital_amount') or 0.0 for r in rows)
 
-        grand_entries = []
-        for region in sorted(tree.keys()):
-            region_entries = []
-            for am in sorted(tree[region].keys()):
-                am_entries = []
-                for clinic in sorted(tree[region][am].keys()):
-                    clinic_entries = tree[region][am][clinic]
-                    ws.merge_range(row, 0, row, last_col,
-                                   f'Clinic: {clinic}  (AM: {am} | Region: {region})',
-                                   formats['clinic_hdr'])
-                    row += 1
-                    for r in clinic_entries:
-                        for c, (_h, _w, key) in enumerate(columns):
-                            val = r.get(key)
-                            if key in NUM_KEYS:
-                                ws.write_number(row, c, val or 0.0, formats['num'])
-                            else:
-                                ws.write(row, c, val if val is not None else '', formats['cell'])
-                        row += 1
-                    _write_total(f'Clinic Total - {clinic}', formats['clinic_total'], clinic_entries)
-                    am_entries.extend(clinic_entries)
-                    region_entries.extend(clinic_entries)
-                    grand_entries.extend(clinic_entries)
-                _write_total(f'AM Total - {am}', formats['am_total'], am_entries)
-            _write_total(f'Region Total - {region}', formats['region_total'], region_entries)
-
-        _write_total('GRAND TOTAL', formats['grand'], grand_entries)
+        ws.merge_range(row, 0, row, 9, 'GRAND TOTAL', formats['grand'])
+        ws.write_number(row, 10, pc, formats['grand'])
+        ws.write_number(row, 11, pd, formats['grand'])
 
     def _generate_payment_mode_pending_report(self):
         payments = self._pm_get_payments()
