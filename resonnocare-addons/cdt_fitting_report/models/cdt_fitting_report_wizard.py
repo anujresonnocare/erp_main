@@ -921,15 +921,17 @@ class CdtFittingReportWizard(models.TransientModel):
         return bool(self._cf_get_credit_note_numbers(sale_order))
 
     def _cf_gst_rate(self, line):
-        taxes = line.tax_ids or (line.product_id.taxes_id if line.product_id else [])
-        return sum(t.amount for t in taxes) if taxes else 0.0
+        # taxes = line.tax_ids or (line.product_id.taxes_id if line.product_id else [])
+        # return sum(t.amount for t in taxes) if taxes else 0.0
+        return 0.0
 
     def _cf_gst_amount(self, line):
-        if getattr(line, 'price_tax', False):
-            return line.price_tax or 0.0
-        base = line.price_subtotal or 0.0
-        rate = self._cf_gst_rate(line)
-        return base * rate / 100.0
+        # if getattr(line, 'price_tax', False):
+        #     return line.price_tax or 0.0
+        # base = line.price_subtotal or 0.0
+        # rate = self._cf_gst_rate(line)
+        # return base * rate / 100.0
+        return 0.0
 
     def _cf_b2b_flag(self, partner):
         if not partner:
