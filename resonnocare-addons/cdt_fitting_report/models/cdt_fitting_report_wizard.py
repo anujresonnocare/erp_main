@@ -834,3 +834,396 @@ class CdtFittingReportWizard(models.TransientModel):
     def _generate_pdf_report(self):
         raise ValidationError(_('PDF report generation is not yet implemented. '
                                 'Please use Excel format.'))
+
+    
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+    # ------------------------------------------------------------------ #
+    #  COMPLETED FITTING (HA ONLY) — SEPARATE REPORT                     #
+    # ------------------------------------------------------------------ #
+    def action_completed_fitting_ha_report(self):
+        """Button entry point: generates completed fitting HA-only Excel."""
+        self.ensure_one()
+        if not self.date_from or not self.date_to:
+            raise ValidationError(_('Please select valid date range.'))
+        if self.date_from > self.date_to:
+            raise ValidationError(_('Date From cannot be greater than Date To.'))
+        return self._generate_completed_fitting_ha_report()
+
+    def _cf_get_serial_numbers(self, sale_order):
+        serials_by_product = {}
+        if not sale_order:
+            return serials_by_product
+        pickings = sale_order.picking_ids.filtered(
+            lambda p: p.state == 'done' and p.picking_type_code == 'outgoing'
+        )
+        for picking in pickings:
+            for ml in picking.move_line_ids:
+                pid = ml.product_id.id
+                s = ml.lot_id.name if ml.lot_id else (getattr(ml, 'lot_name', '') or '')
+                if s:
+                    serials_by_product.setdefault(pid, []).append(s)
+        return serials_by_product
+
+    def _cf_get_invoice_numbers(self, sale_order):
+        if not sale_order:
+            return ''
+        invoices = sale_order.invoice_ids.filtered(
+            lambda inv: inv.move_type == 'out_invoice' and inv.state != 'cancel'
+        )
+        if not invoices:
+            invoices = self.env['account.move'].search([
+                ('move_type', '=', 'out_invoice'),
+                ('state', '!=', 'cancel'),
+                ('invoice_line_ids.sale_line_ids.order_id', '=', sale_order.id),
+            ])
+        return ', '.join(inv.name for inv in invoices if inv.name)
+
+    def _cf_get_credit_note_numbers(self, sale_order):
+        if not sale_order:
+            return ''
+        cns = self.env['account.move'].search([
+            ('move_type', '=', 'out_refund'),
+            ('state', '!=', 'cancel'),
+            ('invoice_line_ids.sale_line_ids.order_id', '=', sale_order.id),
+        ])
+        return ', '.join(cn.name for cn in cns if cn.name)
+
+    def _cf_is_cancelled(self, sale_order):
+        if not sale_order:
+            return False
+        if sale_order.state == 'cancel':
+            return True
+        return bool(self._cf_get_credit_note_numbers(sale_order))
+
+    def _cf_gst_rate(self, line):
+        taxes = line.tax_ids or (line.product_id.taxes_id if line.product_id else [])
+        return sum(t.amount for t in taxes) if taxes else 0.0
+
+    def _cf_gst_amount(self, line):
+        if getattr(line, 'price_tax', False):
+            return line.price_tax or 0.0
+        base = line.price_subtotal or 0.0
+        rate = self._cf_gst_rate(line)
+        return base * rate / 100.0
+
+    def _cf_b2b_flag(self, partner):
+        if not partner:
+            return 'B2C'
+        if getattr(partner, 'is_company', False):
+            return 'B2B'
+        if getattr(partner, 'gstin', False) or getattr(partner, 'vat', False):
+            return 'B2B'
+        return 'B2C'
+
+    def _cf_hsn_code(self, product):
+        if not product:
+            return ''
+        for rec in (product, product.product_tmpl_id):
+            if rec and 'hsn_code' in rec._fields and rec.hsn_code:
+                return rec.hsn_code
+        return ''
+
+    def _cf_brand(self, product):
+        if not product:
+            return ''
+        for rec in (product, product.product_tmpl_id):
+            if not rec:
+                continue
+            for fname in ('brand_id', 'brand'):
+                if fname in rec._fields and rec[fname]:
+                    val = rec[fname]
+                    return val.name if hasattr(val, 'name') else str(val)
+        return ''
+
+    def _cf_weekly_target(self, clinic):
+        if not clinic:
+            return 0.0
+        for fname in ('weekly_target', 'target', 'week_target'):
+            if fname in clinic._fields:
+                return clinic[fname] or 0.0
+        return 0.0
+
+    def _cf_place_of_supply(self, sale_order):
+        if not sale_order:
+            return ''
+        if 'place_of_supply' in sale_order._fields and sale_order.place_of_supply:
+            return sale_order.place_of_supply
+        if sale_order.partner_shipping_id and sale_order.partner_shipping_id.state_id:
+            return sale_order.partner_shipping_id.state_id.name
+        return ''
+
+    def _cf_collect_rows(self):
+        fitting_type = self.env['resonnocare.appointment.type'].search(
+            [('name', 'ilike', 'fitting')], limit=1
+        )
+        domain = [
+            ('appointment_date', '>=', self.date_from),
+            ('appointment_date', '<=', self.date_to),
+            ('status', '=', 'completed'),
+        ] + self._common_domain()
+        if fitting_type:
+            domain.append(('appointment_type_id', '=', fitting_type.id))
+
+        appointments = self.env['resonnocare.appointment'].search(domain)
+        rows = []
+
+        for appt in appointments:
+            sale_order = appt.sale_order_id or (
+                appt.parent_appointment_id.sale_order_id
+                if appt.parent_appointment_id else False
+            )
+            if not sale_order:
+                continue
+
+            ha_lines = [l for l in sale_order.order_line
+                        if l.product_id and not getattr(l, 'display_type', False)
+                        and self._is_ha_product(l)]
+            if not ha_lines:
+                continue
+
+            invoice_no = self._cf_get_invoice_numbers(sale_order)
+            credit_no = self._cf_get_credit_note_numbers(sale_order)
+            cancelled = 'Yes' if self._cf_is_cancelled(sale_order) else 'No'
+            serials_by_product = self._cf_get_serial_numbers(sale_order)
+            used_serials = {}
+
+            clinic = appt.clinic_id
+            place_of_supply = self._cf_place_of_supply(sale_order)
+            b2b_flag = self._cf_b2b_flag(appt.patient_id)
+            weekly_target = self._cf_weekly_target(clinic)
+
+            for line in ha_lines:
+                pid = line.product_id.id
+                used_serials.setdefault(pid, [])
+                available = [s for s in serials_by_product.get(pid, [])
+                             if s not in used_serials[pid]]
+                qty_needed = int(line.product_uom_qty or 0)
+                assigned = available[:qty_needed]
+                used_serials[pid].extend(assigned)
+
+                list_price = line.product_id.lst_price or line.price_unit
+                gross_mrp = line.product_uom_qty * list_price
+                value = line.price_subtotal or 0.0
+                discount_amt = gross_mrp - value
+                gst_rate = self._cf_gst_rate(line)
+                gst_amt = self._cf_gst_amount(line)
+                gross_sale_value = value + gst_amt
+
+                rows.append({
+                    'sale_date': appt.appointment_date,
+                    'audiologist_name': appt.audiologist_id.name or '',
+                    'patient_id': appt.patient_id.patient_id or '',
+                    'patient_name': appt.patient_id.name or '',
+                    'patient_type': getattr(appt.patient_id, 'patient_type', '') or '',
+                    'patient_source': self._get_patient_source(appt),
+                    'source_category': getattr(appt.patient_id, 'source_category', '') or '',
+                    'item_category': getattr(line.product_id.product_tmpl_id, 'item_category', '') or '',
+                    'hsn_code': self._cf_hsn_code(line.product_id),
+                    'item_name': line.product_id.name,
+                    'brand': self._cf_brand(line.product_id),
+                    'serial': ', '.join(assigned),
+                    'qty': line.product_uom_qty,
+                    'rate': line.price_unit,
+                    'mrp': gross_mrp,
+                    'discount': discount_amt,
+                    'value': value,
+                    'clinic_name': clinic.name if clinic else '',
+                    'place_of_supply': place_of_supply,
+                    'gross_sale_value': gross_sale_value,
+                    'cost_centre': getattr(clinic, 'cost_centre', '') or '',
+                    'b2b_b2c': b2b_flag,
+                    'b2b_share': 'Yes' if b2b_flag == 'B2B' else 'No',
+                    'net_ha_revenue': value,
+                    'gst_pct': gst_rate,
+                    'gst': gst_amt,
+                    'total_amt': gross_sale_value,
+                    'weekly_target': weekly_target,
+                    'region': clinic.region if clinic else '',
+                    'sales_person': sale_order.user_id.name if sale_order.user_id else '',
+                    'clinic_type': getattr(clinic, 'clinic_type', '') or '',
+                    'invoice_number': invoice_no,
+                    'cancelled': cancelled,
+                    'credit_note_no': credit_no,
+                })
+
+        rows.sort(key=lambda r: (
+            (r['region'] or ''),
+            (r['clinic_name'] or ''),
+            r['sale_date'] or self.date_from,
+        ))
+        return rows
+
+    def _cf_build_formats(self, wb):
+        return {
+            'title': wb.add_format({
+                'bold': True, 'font_size': 13, 'align': 'center',
+                'valign': 'vcenter', 'bg_color': '#1F4E79',
+                'font_color': 'white', 'border': 1
+            }),
+            'header': wb.add_format({
+                'bold': True, 'bg_color': '#D9E1F2', 'border': 1,
+                'align': 'center', 'valign': 'vcenter', 'text_wrap': True
+            }),
+            'text': wb.add_format({'border': 1, 'valign': 'vcenter', 'text_wrap': True}),
+            'date': wb.add_format({'border': 1, 'valign': 'vcenter', 'num_format': 'dd-mmm-yyyy'}),
+            'num': wb.add_format({'border': 1, 'valign': 'vcenter', 'num_format': '#,##0.00'}),
+            'int': wb.add_format({'border': 1, 'valign': 'vcenter', 'num_format': '#,##0'}),
+            'pct': wb.add_format({'border': 1, 'valign': 'vcenter', 'num_format': '0.00"%"'}),
+            'total': wb.add_format({
+                'bold': True, 'bg_color': '#E2EFDA', 'border': 1,
+                'num_format': '#,##0.00', 'valign': 'vcenter'
+            }),
+            'total_text': wb.add_format({
+                'bold': True, 'bg_color': '#E2EFDA', 'border': 1, 'valign': 'vcenter'
+            }),
+        }
+
+    def _cf_write_sheet(self, wb, sheet_name, rows, formats):
+        ws = wb.add_worksheet(sheet_name)
+        ws.set_zoom(80)
+
+        columns = [
+            ('Sale date', 12, 'sale_date', 'date'),
+            ('Audiologist Name', 20, 'audiologist_name', 'text'),
+            ('Patient ID', 14, 'patient_id', 'text'),
+            ('Patient Name', 24, 'patient_name', 'text'),
+            ('Patient Type', 12, 'patient_type', 'text'),
+            ('Patient Source', 16, 'patient_source', 'text'),
+            ('Source Category', 16, 'source_category', 'text'),
+            ('Item Category', 14, 'item_category', 'text'),
+            ('HSN Code', 12, 'hsn_code', 'text'),
+            ('Item Name', 32, 'item_name', 'text'),
+            ('Brand', 14, 'brand', 'text'),
+            ('Item Serial No.', 24, 'serial', 'text'),
+            ('Quantity.', 10, 'qty', 'int'),
+            ('Rate', 12, 'rate', 'num'),
+            ('Order MRP (Rs)', 14, 'mrp', 'num'),
+            ('Discount', 12, 'discount', 'num'),
+            ('Value', 14, 'value', 'num'),
+            ('Clinic Name', 22, 'clinic_name', 'text'),
+            ('Place of Supply', 14, 'place_of_supply', 'text'),
+            ('Gross Sale Value', 16, 'gross_sale_value', 'num'),
+            ('Cost Centre', 14, 'cost_centre', 'text'),
+            ('B2B/B2C', 10, 'b2b_b2c', 'text'),
+            ('B2B Share', 10, 'b2b_share', 'text'),
+            ('Net HA Revenue', 16, 'net_ha_revenue', 'num'),
+            ('GST%', 8, 'gst_pct', 'pct'),
+            ('GST', 12, 'gst', 'num'),
+            ('Total Amt', 14, 'total_amt', 'num'),
+            ('Weekly Tgt', 14, 'weekly_target', 'num'),
+            ('Region', 12, 'region', 'text'),
+            ('Sales Person', 18, 'sales_person', 'text'),
+            ('Type of Clinic', 14, 'clinic_type', 'text'),
+            ('Invoice Number', 18, 'invoice_number', 'text'),
+            ('Cancelled (Yes / NO)', 14, 'cancelled', 'text'),
+            ('Credit Note No', 16, 'credit_note_no', 'text'),
+        ]
+
+        for c, (_h, w, _k, _t) in enumerate(columns):
+            ws.set_column(c, c, w)
+
+        last_col = len(columns) - 1
+        ws.merge_range(0, 0, 0, last_col,
+                       f'Completed Fitting HA Products Report ({self.date_from} to {self.date_to})',
+                       formats['title'])
+        for c, (h, _w, _k, _t) in enumerate(columns):
+            ws.write(1, c, h, formats['header'])
+        ws.freeze_panes(2, 0)
+
+        row = 2
+        NUM_KEYS = {'rate', 'mrp', 'discount', 'value', 'gross_sale_value',
+                    'net_ha_revenue', 'gst', 'total_amt', 'weekly_target'}
+
+        for r in rows:
+            for c, (_h, _w, key, _t) in enumerate(columns):
+                val = r.get(key)
+                if key == 'sale_date':
+                    if val:
+                        ws.write_datetime(row, c, val, formats['date'])
+                    else:
+                        ws.write_blank(row, c, None, formats['date'])
+                elif key == 'qty':
+                    ws.write_number(row, c, val or 0, formats['int'])
+                elif key == 'gst_pct':
+                    ws.write_number(row, c, val or 0.0, formats['pct'])
+                elif key in NUM_KEYS:
+                    ws.write_number(row, c, val or 0.0, formats['num'])
+                else:
+                    ws.write(row, c, val if val is not None else '', formats['text'])
+            row += 1
+
+        # Grand total row
+        ws.merge_range(row, 0, row, 11, 'GRAND TOTAL', formats['total_text'])
+        totals = {
+            'qty': sum(r.get('qty') or 0 for r in rows),
+            'mrp': sum(r.get('mrp') or 0 for r in rows),
+            'discount': sum(r.get('discount') or 0 for r in rows),
+            'value': sum(r.get('value') or 0 for r in rows),
+            'gross_sale_value': sum(r.get('gross_sale_value') or 0 for r in rows),
+            'net_ha_revenue': sum(r.get('net_ha_revenue') or 0 for r in rows),
+            'gst': sum(r.get('gst') or 0 for r in rows),
+            'total_amt': sum(r.get('total_amt') or 0 for r in rows),
+            'weekly_target': sum(r.get('weekly_target') or 0 for r in rows),
+        }
+        for c, (_h, _w, key, _t) in enumerate(columns):
+            if c <= 11:
+                continue
+            if key in totals:
+                ws.write_number(row, c, totals[key], formats['total'])
+            else:
+                ws.write_blank(row, c, None, formats['total'])
+
+    def _generate_completed_fitting_ha_report(self):
+        rows = self._cf_collect_rows()
+        if not rows:
+            raise ValidationError(
+                _('No completed fitting HA product lines found for the selected criteria.')
+            )
+
+        output = io.BytesIO()
+        wb = xlsxwriter.Workbook(output)
+        formats = self._cf_build_formats(wb)
+        self._cf_write_sheet(wb, self.report_type.upper(), rows, formats)
+        wb.close()
+
+        today = fields.Date.today()
+        file_name = (f"Completed_Fitting_HA_{self.report_type}_"
+                     f"{today.strftime('%Y%m%d')}.xlsx")
+        attachment = self.env['ir.attachment'].create({
+            'name': file_name,
+            'type': 'binary',
+            'datas': base64.b64encode(output.getvalue()),
+            'mimetype': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'res_model': self._name,
+            'res_id': self.id,
+        })
+        return {
+            'type': 'ir.actions.act_url',
+            'url': f'/web/content/{attachment.id}?download=true',
+            'target': 'new',
+        }
