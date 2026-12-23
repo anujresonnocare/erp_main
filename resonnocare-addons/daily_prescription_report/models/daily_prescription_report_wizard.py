@@ -536,3 +536,300 @@ class DailyPrescriptionReportWizard(models.TransientModel):
             'url': f'/web/content/{attachment.id}?download=true',
             'target': 'new'
         }
+    
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+    # ------------------------------------------------------------------ #
+    #  NEW: PENDING PAYMENTS / PAYMENT MODE REPORT (SEPARATE)            #
+    # ------------------------------------------------------------------ #
+    def action_payment_mode_pending_report(self):
+        """Button entry point for the separate Payment Mode / Pending Payments report."""
+        self.ensure_one()
+        if not self.date_from or not self.date_to:
+            raise ValidationError(_('Please select valid date range.'))
+        if self.date_from > self.date_to:
+            raise ValidationError(_('Date From cannot be greater than Date To.'))
+        return self._generate_payment_mode_pending_report()
+
+    def _pm_get_payments(self):
+        """Fetch inbound customer payments in the selected date range + filters."""
+        date_field = 'payment_date' if 'payment_date' in self.env['account.payment']._fields else 'date'
+        domain = [
+            ('payment_type', '=', 'inbound'),
+            ('partner_type', '=', 'customer'),
+            ('state', 'not in', ['draft', 'canceled', 'rejected']),
+            (date_field, '>=', self.date_from),
+            (date_field, '<=', self.date_to),
+        ]
+        if self.region:
+            domain.append(('partner_id.clinic_id.region', '=', self.region))
+        if self.clinic_ids:
+            domain.append(('partner_id.clinic_id', 'in', self.clinic_ids.ids))
+        if self.area_manager_id:
+            domain.append(('partner_id.clinic_id.area_manager_id', '=', self.area_manager_id.id))
+        return self.env['account.payment'].search(domain)
+
+    def _pm_label(self, rec, field):
+        if field not in rec._fields:
+            return ''
+        raw = rec[field]
+        if not raw:
+            return ''
+        f = rec._fields[field]
+        if f.type == 'selection':
+            sel = f.selection
+            if callable(sel):
+                sel = sel(rec)
+            if isinstance(sel, list):
+                for k, lbl in sel:
+                    if k == raw:
+                        return lbl
+        if f.type == 'many2one':
+            return raw.name or ''
+        return raw
+
+    def _pm_safe(self, rec, field, default=''):
+        if rec and field in rec._fields:
+            val = rec[field]
+            return val if val is not None else default
+        return default
+
+    def _pm_pick_clinic(self, pay):
+        if hasattr(pay, '_get_receipt_clinic'):
+            return pay._get_receipt_clinic()
+        return pay.partner_id.clinic_id if 'clinic_id' in pay.partner_id._fields else False
+
+    def _pm_get_invoice_numbers(self, pay):
+        if not pay.reconciled_invoice_ids:
+            return ''
+        return ', '.join(inv.name for inv in pay.reconciled_invoice_ids if inv.name)
+
+    def _pm_get_sales_person(self, pay):
+        if pay.reconciled_invoice_ids:
+            sos = pay.reconciled_invoice_ids.mapped('invoice_line_ids.sale_line_ids.order_id')
+            sos = sos.filtered(lambda s: s)
+            for so in sos:
+                if 'user_id' in so._fields and so.user_id:
+                    return so.user_id.name
+        if 'user_id' in pay._fields and pay.user_id:
+            return pay.user_id.name
+        return ''
+
+    def _pm_build_row(self, pay):
+        partner = pay.partner_id
+        clinic = self._pm_pick_clinic(pay)
+
+        mode = self._pm_safe(pay, 'payment_mode')
+        payment_mode_label = self._pm_label(pay, 'payment_mode')
+
+        sub_mode = ''
+        if mode == 'POS':
+            sub_mode = self._pm_label(pay, 'sub_mode_pos')
+        elif mode == 'Online':
+            sub_mode = self._pm_label(pay, 'sub_mode_online')
+        elif mode == 'EMI':
+            sub_mode = self._pm_label(pay, 'sub_mode_emi')
+
+        pay_type = ''
+        sm_pos = self._pm_safe(pay, 'sub_mode_pos')
+        if sm_pos == 'UPI':
+            pay_type = self._pm_label(pay, 'pay_type_upi')
+        elif sm_pos in ('Credit_Card', 'Debit_Card'):
+            pay_type = self._pm_label(pay, 'pay_type_card')
+        elif sm_pos == 'Pay_by_Link':
+            pay_type = self._pm_label(pay, 'pay_type_link')
+
+        clinic_name = clinic.name if clinic else ''
+        cost_centre = (self._pm_safe(clinic, 'cost_centre') or clinic_name) if clinic else ''
+        region = self._pm_safe(clinic, 'region') if clinic else ''
+        area_manager_name = ''
+        if clinic and 'area_manager_id' in clinic._fields and clinic.area_manager_id:
+            area_manager_name = clinic.area_manager_id.name
+
+        clinic_type = ''
+        if clinic and 'clinic_type' in clinic._fields:
+            raw = clinic.clinic_type or ''
+            f = clinic._fields['clinic_type']
+            if f.type == 'selection' and isinstance(f.selection, list):
+                for k, lbl in f.selection:
+                    if k == raw:
+                        clinic_type = lbl
+                        break
+            else:
+                clinic_type = raw
+
+        sales_person = self._pm_get_sales_person(pay)
+        invoice_numbers = self._pm_get_invoice_numbers(pay)
+
+        is_cash = bool(getattr(pay, 'is_cash_payment', False))
+        deposit_state = getattr(pay, 'cash_deposit_state', 'unreconciled')
+
+        pending_cash = 0.0
+        if is_cash and deposit_state != 'reconciled':
+            pending_cash = pay.amount or 0.0
+
+        pending_digital = 0.0
+        if (not is_cash) and pay.state != 'paid':
+            pending_digital = pay.amount or 0.0
+
+        return {
+            'payment_mode': payment_mode_label,
+            'sub_mode': sub_mode,
+            'pay_type': pay_type,
+            'reference_no': self._pm_safe(pay, 'reference_no'),
+            'clinic_name': clinic_name,
+            'cost_centre': cost_centre,
+            'region': region,
+            'area_manager_name': area_manager_name,
+            'sales_person': sales_person,
+            'clinic_type': clinic_type,
+            'invoice_number': invoice_numbers,
+            'pending_cash_amount': pending_cash,
+            'pending_digital_amount': pending_digital,
+        }
+
+    def _pm_build_formats(self, wb):
+        return {
+            'title': wb.add_format({
+                'bold': True, 'font_size': 14, 'align': 'center',
+                'valign': 'vcenter', 'bg_color': '#1F4E78',
+                'font_color': 'white', 'border': 1
+            }),
+            'header': wb.add_format({
+                'bold': True, 'bg_color': '#D9E1F2', 'border': 1,
+                'align': 'center', 'valign': 'vcenter', 'text_wrap': True
+            }),
+            'cell': wb.add_format({'border': 1, 'valign': 'vcenter', 'text_wrap': True}),
+            'num': wb.add_format({'border': 1, 'num_format': '#,##0.00', 'valign': 'vcenter'}),
+            'clinic_hdr': wb.add_format({'bold': True, 'bg_color': '#FCE4D6', 'border': 1}),
+            'clinic_total': wb.add_format({'bold': True, 'bg_color': '#FFF2CC', 'border': 1, 'num_format': '#,##0.00'}),
+            'am_total': wb.add_format({'bold': True, 'bg_color': '#E2EFDA', 'border': 1, 'num_format': '#,##0.00'}),
+            'region_total': wb.add_format({'bold': True, 'bg_color': '#9BC2E6', 'border': 1, 'num_format': '#,##0.00'}),
+            'grand': wb.add_format({
+                'bold': True, 'bg_color': '#1F4E78', 'font_color': 'white',
+                'border': 1, 'num_format': '#,##0.00'
+            }),
+        }
+
+    def _pm_write_sheet(self, wb, sheet_name, rows, formats):
+        ws = wb.add_worksheet(sheet_name)
+        ws.set_zoom(80)
+
+        columns = [
+            ('Payment Mode', 14, 'payment_mode'),
+            ('Sub Mode', 16, 'sub_mode'),
+            ('Pay Type', 14, 'pay_type'),
+            ('Reference No', 18, 'reference_no'),
+            ('Clinic Name', 24, 'clinic_name'),
+            ('Cost Centre', 20, 'cost_centre'),
+            ('Region', 14, 'region'),
+            ('Sales Person', 20, 'sales_person'),
+            ('Type of Clinic', 14, 'clinic_type'),
+            ('Invoice Number', 20, 'invoice_number'),
+            ('Pending Cash at Clinic', 20, 'pending_cash_amount'),
+            ('Other Digital Mode payments pending for verification', 34, 'pending_digital_amount'),
+        ]
+        for c, (_h, w, _k) in enumerate(columns):
+            ws.set_column(c, c, w)
+
+        last_col = len(columns) - 1
+        ws.merge_range(0, 0, 0, last_col,
+                       f'Payment Mode / Pending Payments Report ({self.date_from} to {self.date_to})',
+                       formats['title'])
+        for c, (h, _w, _k) in enumerate(columns):
+            ws.write(1, c, h, formats['header'])
+        ws.freeze_panes(2, 0)
+
+        NUM_KEYS = ('pending_cash_amount', 'pending_digital_amount')
+        row = 2
+
+        def _write_total(label, fmt, entries):
+            nonlocal row
+            pc = sum(e.get('pending_cash_amount') or 0.0 for e in entries)
+            pd = sum(e.get('pending_digital_amount') or 0.0 for e in entries)
+            ws.merge_range(row, 0, row, 9, label, fmt)
+            ws.write_number(row, 10, pc, fmt)
+            ws.write_number(row, 11, pd, fmt)
+            row += 1
+
+        # Group by region -> AM -> clinic
+        tree = {}
+        for r in rows:
+            region = r.get('region') or 'Unassigned Region'
+            am = r.get('area_manager_name') or 'Unassigned AM'
+            clinic = r.get('clinic_name') or 'Unassigned Clinic'
+            tree.setdefault(region, {}).setdefault(am, {}).setdefault(clinic, []).append(r)
+
+        grand_entries = []
+        for region in sorted(tree.keys()):
+            region_entries = []
+            for am in sorted(tree[region].keys()):
+                am_entries = []
+                for clinic in sorted(tree[region][am].keys()):
+                    clinic_entries = tree[region][am][clinic]
+                    ws.merge_range(row, 0, row, last_col,
+                                   f'Clinic: {clinic}  (AM: {am} | Region: {region})',
+                                   formats['clinic_hdr'])
+                    row += 1
+                    for r in clinic_entries:
+                        for c, (_h, _w, key) in enumerate(columns):
+                            val = r.get(key)
+                            if key in NUM_KEYS:
+                                ws.write_number(row, c, val or 0.0, formats['num'])
+                            else:
+                                ws.write(row, c, val if val is not None else '', formats['cell'])
+                        row += 1
+                    _write_total(f'Clinic Total - {clinic}', formats['clinic_total'], clinic_entries)
+                    am_entries.extend(clinic_entries)
+                    region_entries.extend(clinic_entries)
+                    grand_entries.extend(clinic_entries)
+                _write_total(f'AM Total - {am}', formats['am_total'], am_entries)
+            _write_total(f'Region Total - {region}', formats['region_total'], region_entries)
+
+        _write_total('GRAND TOTAL', formats['grand'], grand_entries)
+
+    def _generate_payment_mode_pending_report(self):
+        payments = self._pm_get_payments()
+        if not payments:
+            raise ValidationError(_('No payment records found for the selected criteria.'))
+
+        rows = [self._pm_build_row(pay) for pay in payments]
+
+        output = io.BytesIO()
+        wb = xlsxwriter.Workbook(output)
+        formats = self._pm_build_formats(wb)
+        self._pm_write_sheet(wb, self.report_type.upper(), rows, formats)
+        wb.close()
+
+        today = fields.Date.today()
+        file_name = f"{self.file_name}_PAYMENT_MODE_{self.report_type}_{today.strftime('%Y%m%d')}.xlsx"
+        attachment = self.env['ir.attachment'].create({
+            'name': file_name,
+            'type': 'binary',
+            'datas': base64.b64encode(output.getvalue()),
+            'mimetype': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'res_model': self._name,
+            'res_id': self.id,
+        })
+        return {
+            'type': 'ir.actions.act_url',
+            'url': f'/web/content/{attachment.id}?download=true',
+            'target': 'new',
+        }

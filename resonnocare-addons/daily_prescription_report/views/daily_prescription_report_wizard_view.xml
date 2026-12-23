@@ -35,6 +35,13 @@
                     </group>
                     <footer>
                         <button name="print_report" string="Generate Report" type="object" class="btn-primary" icon="fa-file-excel-o"/>
+
+                        <button name="action_payment_mode_pending_report"
+                            string="Daily Payment Report Finance"
+                            type="object"
+                            class="btn-secondary"
+                            icon="fa-file-excel-o"/>
+                            
                         <button string="Cancel" class="btn-secondary" special="cancel"/>
                     </footer>
                 </sheet>
