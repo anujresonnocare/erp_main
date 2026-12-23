@@ -287,6 +287,7 @@ class ResPartner(models.Model):
     ref_source = fields.Many2one(
         "custom.source",
         string="Referral Source",
+        default=16,
         help="Select the referral source. Only sources marked as 'Is Doctor',  will be shown.",
     )
 
