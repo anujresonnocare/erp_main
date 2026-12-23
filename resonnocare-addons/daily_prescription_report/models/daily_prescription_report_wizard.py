@@ -615,18 +615,31 @@ class DailyPrescriptionReportWizard(models.TransientModel):
             return pay._get_receipt_clinic()
         return pay.partner_id.clinic_id if 'clinic_id' in pay.partner_id._fields else False
 
+    def _pm_pick_receipt_category(self, pay):
+        if hasattr(pay, '_get_receipt_paid_for_label'):
+            try:
+                return pay._get_receipt_paid_for_label()
+            except Exception:
+                return ''
+        return ''
+
     def _pm_get_invoice_numbers(self, pay):
         if not pay.reconciled_invoice_ids:
             return ''
         return ', '.join(inv.name for inv in pay.reconciled_invoice_ids if inv.name)
 
+    def _pm_get_related_sale_orders(self, pay):
+        if not pay.reconciled_invoice_ids:
+            return self.env['sale.order']
+        return pay.reconciled_invoice_ids.mapped(
+            'invoice_line_ids.sale_line_ids.order_id'
+        ).filtered(lambda s: s)
+
     def _pm_get_sales_person(self, pay):
-        if pay.reconciled_invoice_ids:
-            sos = pay.reconciled_invoice_ids.mapped('invoice_line_ids.sale_line_ids.order_id')
-            sos = sos.filtered(lambda s: s)
-            for so in sos:
-                if 'user_id' in so._fields and so.user_id:
-                    return so.user_id.name
+        sale_orders = self._pm_get_related_sale_orders(pay)
+        for so in sale_orders:
+            if 'user_id' in so._fields and so.user_id:
+                return so.user_id.name
         if 'user_id' in pay._fields and pay.user_id:
             return pay.user_id.name
         return ''
@@ -635,6 +648,57 @@ class DailyPrescriptionReportWizard(models.TransientModel):
         partner = pay.partner_id
         clinic = self._pm_pick_clinic(pay)
 
+        # ----- Receipt Date -----
+        receipt_date = None
+        for f in ('payment_date', 'date'):
+            if f in pay._fields and pay[f]:
+                receipt_date = pay[f]
+                break
+
+        # ----- Audiologist (via sale order) -----
+        audiologist_name = ''
+        sale_orders = self._pm_get_related_sale_orders(pay)
+        for so in sale_orders:
+            if 'audiologist_id' in so._fields and so.audiologist_id:
+                audiologist_name = so.audiologist_id.name
+                break
+
+        # ----- Patient ID / Name / Type / Source / Source Category -----
+        patient_id = partner.ref if partner and 'ref' in partner._fields else ''
+        patient_name = partner.name if partner else ''
+
+        patient_type = ''
+        if partner:
+            raw = self._pm_safe(partner, 'patient_type')
+            if raw:
+                f = partner._fields.get('patient_type')
+                if f and f.type == 'selection':
+                    sel = f.selection
+                    if callable(sel):
+                        sel = sel(partner)
+                    if isinstance(sel, list):
+                        for k, lbl in sel:
+                            if k == raw:
+                                patient_type = lbl
+                                break
+                else:
+                    patient_type = raw
+
+        patient_source = ''
+        source_category = ''
+        if partner and 'ref_source' in partner._fields and partner.ref_source:
+            patient_source = partner.ref_source.name or ''
+            parent_src = getattr(partner.ref_source, 'parent_id', False)
+            source_category = parent_src.name if parent_src else ''
+        elif partner:
+            patient_source = self._pm_safe(partner, 'patient_source_id') and \
+                (partner.patient_source_id.name if partner.patient_source_id else '')
+            source_category = self._pm_safe(partner, 'source_category')
+
+        # ----- Receipt Category -----
+        receipt_category = self._pm_pick_receipt_category(pay)
+
+        # ----- Payment Mode / Sub Mode / Pay Type -----
         mode = self._pm_safe(pay, 'payment_mode')
         payment_mode_label = self._pm_label(pay, 'payment_mode')
 
@@ -655,12 +719,10 @@ class DailyPrescriptionReportWizard(models.TransientModel):
         elif sm_pos == 'Pay_by_Link':
             pay_type = self._pm_label(pay, 'pay_type_link')
 
+        # ----- Clinic details -----
         clinic_name = clinic.name if clinic else ''
         cost_centre = (self._pm_safe(clinic, 'cost_centre') or clinic_name) if clinic else ''
         region = self._pm_safe(clinic, 'region') if clinic else ''
-        area_manager_name = ''
-        if clinic and 'area_manager_id' in clinic._fields and clinic.area_manager_id:
-            area_manager_name = clinic.area_manager_id.name
 
         clinic_type = ''
         if clinic and 'clinic_type' in clinic._fields:
@@ -674,9 +736,11 @@ class DailyPrescriptionReportWizard(models.TransientModel):
             else:
                 clinic_type = raw
 
+        # ----- Sales Person & Invoice Number -----
         sales_person = self._pm_get_sales_person(pay)
         invoice_numbers = self._pm_get_invoice_numbers(pay)
 
+        # ----- Pending amounts -----
         is_cash = bool(getattr(pay, 'is_cash_payment', False))
         deposit_state = getattr(pay, 'cash_deposit_state', 'unreconciled')
 
@@ -689,6 +753,15 @@ class DailyPrescriptionReportWizard(models.TransientModel):
             pending_digital = pay.amount or 0.0
 
         return {
+            'receipt_date': receipt_date,
+            'audiologist_name': audiologist_name,
+            'patient_id': patient_id,
+            'patient_name': patient_name,
+            'patient_type': patient_type,
+            'patient_source': patient_source,
+            'source_category': source_category,
+            'receipt_category': receipt_category,
+            'amount': pay.amount or 0.0,
             'payment_mode': payment_mode_label,
             'sub_mode': sub_mode,
             'pay_type': pay_type,
@@ -696,7 +769,6 @@ class DailyPrescriptionReportWizard(models.TransientModel):
             'clinic_name': clinic_name,
             'cost_centre': cost_centre,
             'region': region,
-            'area_manager_name': area_manager_name,
             'sales_person': sales_person,
             'clinic_type': clinic_type,
             'invoice_number': invoice_numbers,
@@ -716,6 +788,7 @@ class DailyPrescriptionReportWizard(models.TransientModel):
                 'align': 'center', 'valign': 'vcenter', 'text_wrap': True
             }),
             'cell': wb.add_format({'border': 1, 'valign': 'vcenter', 'text_wrap': True}),
+            'date': wb.add_format({'border': 1, 'num_format': 'dd-mmm-yyyy', 'valign': 'vcenter'}),
             'num': wb.add_format({'border': 1, 'num_format': '#,##0.00', 'valign': 'vcenter'}),
             'grand': wb.add_format({
                 'bold': True, 'bg_color': '#1F4E78', 'font_color': 'white',
@@ -728,6 +801,15 @@ class DailyPrescriptionReportWizard(models.TransientModel):
         ws.set_zoom(80)
 
         columns = [
+            ('Receipt Date', 14, 'receipt_date'),
+            ('Audiologist Name', 22, 'audiologist_name'),
+            ('Patient ID', 14, 'patient_id'),
+            ('Patient Name', 24, 'patient_name'),
+            ('Patient Type', 12, 'patient_type'),
+            ('Patient Source', 16, 'patient_source'),
+            ('Source Category', 16, 'source_category'),
+            ('Receipt Category', 18, 'receipt_category'),
+            ('Amount', 14, 'amount'),
             ('Payment Mode', 14, 'payment_mode'),
             ('Sub Mode', 16, 'sub_mode'),
             ('Pay Type', 14, 'pay_type'),
@@ -752,26 +834,35 @@ class DailyPrescriptionReportWizard(models.TransientModel):
             ws.write(1, c, h, formats['header'])
         ws.freeze_panes(2, 0)
 
-        NUM_KEYS = ('pending_cash_amount', 'pending_digital_amount')
+        NUM_KEYS = ('amount', 'pending_cash_amount', 'pending_digital_amount')
         row = 2
 
         # ---- Flat data rows ----
         for r in rows:
             for c, (_h, _w, key) in enumerate(columns):
                 val = r.get(key)
-                if key in NUM_KEYS:
+                if key == 'receipt_date':
+                    if val:
+                        ws.write_datetime(row, c, val, formats['date'])
+                    else:
+                        ws.write_blank(row, c, None, formats['date'])
+                elif key in NUM_KEYS:
                     ws.write_number(row, c, val or 0.0, formats['num'])
                 else:
                     ws.write(row, c, val if val is not None else '', formats['cell'])
             row += 1
 
         # ---- Grand total row only ----
+        total_amt = sum(r.get('amount') or 0.0 for r in rows)
         pc = sum(r.get('pending_cash_amount') or 0.0 for r in rows)
         pd = sum(r.get('pending_digital_amount') or 0.0 for r in rows)
 
-        ws.merge_range(row, 0, row, 9, 'GRAND TOTAL', formats['grand'])
-        ws.write_number(row, 10, pc, formats['grand'])
-        ws.write_number(row, 11, pd, formats['grand'])
+        ws.merge_range(row, 0, row, 7, 'GRAND TOTAL', formats['grand'])
+        ws.write_number(row, 8, total_amt, formats['grand'])
+        for c in range(9, 19):
+            ws.write_blank(row, c, None, formats['grand'])
+        ws.write_number(row, 19, pc, formats['grand'])
+        ws.write_number(row, 20, pd, formats['grand'])
 
     def _generate_payment_mode_pending_report(self):
         payments = self._pm_get_payments()
