@@ -920,6 +920,21 @@ class CdtFittingReportWizard(models.TransientModel):
             return True
         return bool(self._cf_get_credit_note_numbers(sale_order))
 
+    def _cf_get_patient_source_info(self, partner):
+        """
+        Returns (patient_source_name, source_category_name)
+        pulled from partner.ref_source (custom.source) hierarchy.
+        """
+        if not partner:
+            return '', ''
+        ref_source = getattr(partner, 'ref_source', False)
+        if not ref_source:
+            return '', ''
+        source_name = ref_source.name or ''
+        parent = getattr(ref_source, 'parent_id', False)
+        category_name = parent.name if parent else ''
+        return source_name, category_name
+    
     def _cf_gst_rate(self, line):
         # taxes = line.tax_ids or (line.product_id.taxes_id if line.product_id else [])
         # return sum(t.amount for t in taxes) if taxes else 0.0
@@ -945,9 +960,12 @@ class CdtFittingReportWizard(models.TransientModel):
     def _cf_hsn_code(self, product):
         if not product:
             return ''
-        for rec in (product, product.product_tmpl_id):
-            if rec and 'hsn_code' in rec._fields and rec.hsn_code:
-                return rec.hsn_code
+        tmpl = product.product_tmpl_id
+        if tmpl and 'l10n_in_hsn_code' in tmpl._fields and tmpl.l10n_in_hsn_code:
+            return tmpl.l10n_in_hsn_code
+        # fallback if ever placed on product variant
+        if 'l10n_in_hsn_code' in product._fields and product.l10n_in_hsn_code:
+            return product.l10n_in_hsn_code
         return ''
 
     def _cf_brand(self, product):
@@ -1042,7 +1060,7 @@ class CdtFittingReportWizard(models.TransientModel):
                     'patient_id': appt.patient_id.patient_id or '',
                     'patient_name': appt.patient_id.name or '',
                     'patient_type': getattr(appt.patient_id, 'patient_type', '') or '',
-                    'patient_source': self._get_patient_source(appt),
+                    'patient_source':appt.patient_id.ref_source.name if getattr(appt.patient_id, 'ref_source', False) else '',
                     'source_category': getattr(appt.patient_id, 'source_category', '') or '',
                     'item_category': getattr(line.product_id.product_tmpl_id, 'item_category', '') or '',
                     'hsn_code': self._cf_hsn_code(line.product_id),
