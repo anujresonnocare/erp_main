@@ -739,6 +739,7 @@ class DailyPrescriptionReportWizard(models.TransientModel):
         # ----- Sales Person & Invoice Number -----
         sales_person = self._pm_get_sales_person(pay)
         invoice_numbers = self._pm_get_invoice_numbers(pay)
+        audiologist_name = sales_person
 
         # ----- Pending amounts -----
         is_cash = bool(getattr(pay, 'is_cash_payment', False))
