@@ -892,6 +892,14 @@ class CdtFittingReportWizard(models.TransientModel):
     def _cf_get_invoice_numbers(self, sale_order):
         if not sale_order:
             return ''
+        # 1) Prefer Final Invoice number linked to the sale order
+        final_inv = self.env['resonnocare.final.invoice'].sudo().search(
+            [('sale_order_id', '=', sale_order.id)], limit=1
+        )
+        if final_inv and getattr(final_inv, 'name', False):
+            return final_inv.name
+
+        # 2) Fallback: linked customer invoices
         invoices = sale_order.invoice_ids.filtered(
             lambda inv: inv.move_type == 'out_invoice' and inv.state != 'cancel'
         )
