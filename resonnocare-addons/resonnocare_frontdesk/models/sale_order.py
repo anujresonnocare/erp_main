@@ -352,12 +352,12 @@ class SaleOrder(models.Model):
                 order="mrp_from desc, id desc",
                 limit=1,
             )
-            _logger.info(
-                "Discount grid search result for line ID %s: %s (ID: %s)",
-                line.id,
-                grid.display_name if grid else False,
-                grid.id if grid else False,
-            )
+            # _logger.info(
+            #     "Discount grid search result for line ID %s: %s (ID: %s)",
+            #     line.id,
+            #     grid.display_name if grid else False,
+            #     grid.id if grid else False,
+            # )
 
             if not grid:
                 _logger.info(
