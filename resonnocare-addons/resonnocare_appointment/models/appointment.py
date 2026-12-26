@@ -2446,10 +2446,13 @@ class ResonnocareAppointment(models.Model):
 
         draft_invoices = invoices.filtered(lambda m: m.state == 'draft')
         if draft_invoices:
+            names = ", ".join(
+                (inv.name or f"ID {inv.id} (draft)")
+                for inv in draft_invoices
+            )
             raise UserError(_(
                 "The following invoices are still in Draft and must be posted:\n%s"
-            ) % ", ".join(draft_invoices.mapped('name')))
-
+            ) % names)
         return invoices
 
     def _check_invoices_paid(self, sale_order, invoices):
