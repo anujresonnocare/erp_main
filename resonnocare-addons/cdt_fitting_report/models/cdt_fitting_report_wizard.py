@@ -128,7 +128,7 @@ class CdtFittingReportWizard(models.TransientModel):
     #  BUCKET CALCULATION                                                #
     # ------------------------------------------------------------------ #
     def _line_metrics(self, line):
-        list_price = line.product_id.lst_price or line.price_unit
+        list_price = line.product_id.list_price or line.price_unit
         is_binaural = self._is_binaural(line)
 
         if is_binaural:
