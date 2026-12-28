@@ -1054,8 +1054,13 @@ class CdtFittingReportWizard(models.TransientModel):
                 assigned = available[:qty_needed]
                 used_serials[pid].extend(assigned)
 
-                list_price = line.product_id.lst_price or line.price_unit
-                gross_mrp = line.product_uom_qty * list_price
+                # list_price = line.product_id.lst_price or line.price_unit
+                if line.product_id and line.product_id.product_tmpl_id and line.product_id.product_tmpl_id.is_binaural:
+                    list_price = line.product_id.product_tmpl_id.list_price
+                    gross_mrp = list_price
+                else:
+                    list_price = line.product_id.product_tmpl_id.lst_price   
+                    gross_mrp = line.product_uom_qty * list_price
                 value = line.price_subtotal or 0.0
                 discount_amt = gross_mrp - value
                 gst_rate = self._cf_gst_rate(line)
@@ -1078,7 +1083,7 @@ class CdtFittingReportWizard(models.TransientModel):
                     'qty': line.product_uom_qty,
                     'rate': line.price_unit,
                     'mrp': gross_mrp,
-                    'discount': discount_amt,
+                    'discount': line.discount_fixed or 0.0,
                     'value': value,
                     'clinic_name': clinic.name if clinic else '',
                     'place_of_supply': place_of_supply,
