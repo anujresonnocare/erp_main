@@ -1059,7 +1059,7 @@ class CdtFittingReportWizard(models.TransientModel):
                     list_price = line.product_id.product_tmpl_id.list_price
                     gross_mrp = list_price
                 else:
-                    list_price = line.product_id.product_tmpl_id.lst_price   
+                    list_price = line.product_id.product_tmpl_id.list_price   
                     gross_mrp = line.product_uom_qty * list_price
                 value = line.price_subtotal or 0.0
                 discount_amt = gross_mrp - value
