@@ -268,8 +268,12 @@ class SaleHaAccDiagReportWizard(models.TransientModel):
             if not self._is_service_or_diagnostic(line):
                 serial_text = ', '.join(assigned)
 
-            list_price = line.product_id.lst_price or line.price_unit
-            gross_mrp = line.product_uom_qty * list_price
+            if line.product_id and line.product_id.product_tmpl_id and line.product_id.product_tmpl_id.is_binaural:
+                list_price = line.product_id.product_tmpl_id.list_price
+                gross_mrp = list_price
+            else:
+                list_price = line.product_id.product_tmpl_id.list_price   
+                gross_mrp = line.product_uom_qty * list_price
             disc_pct, disc_amt = self._calculate_discount(line)
             gst_amount = self._calculate_gst(line)
             item_type = (self._get_item_type(line.product_id) or '').lower()
