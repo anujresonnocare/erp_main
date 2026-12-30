@@ -585,6 +585,8 @@ class StockPicking(models.Model):
     # =========================================================
     def _classify_item_style(self, item_style):
         s = (item_style or '').strip().lower()
+        if s == 'ha':
+            return 'ha'
         if 'receiver' in s or 'ric' in s or 'xreceiver' in s:
             return 'receiver'
         if 'sleeve' in s:
@@ -603,8 +605,6 @@ class StockPicking(models.Model):
             return 'mould'
         if 'accessor' in s:
             return 'accessories'
-        if 'kit' in s:
-            return 'kit'
         return 'other'
 
     def _add_combined_product(self, bucket_list, pname, qty, mrp, subtotal, disc=0.0):
@@ -682,6 +682,7 @@ class StockPicking(models.Model):
             style = self._classify_item_style(item_style)
             pname = prod.display_name or ''
 
+            item_type = (getattr(prod, 'item_type', '') or '').strip().lower()
             rec_val = (getattr(prod, 'rechargeable', '') or '').lower()
             if rec_val == 'yes':
                 has_yes = True
@@ -758,31 +759,32 @@ class StockPicking(models.Model):
             elif style == 'accessories':
                 self._add_combined_product(buckets['accessories'], pname, qty_demand, mrp, subtotal, disc)
 
-            # ---- Rollups ----
-            # Apply the special is_binaural rule ONLY for HA / KIT lines
-            if style == 'kit' or 'kit' in low_name:
-                row['ha_mrp'] += mrp
-                row['ha_qty'] += qty_demand
-                if not row['ha_name']:
-                    row['ha_name'] = pname
-                if not row['ha_category']:
-                    row['ha_category'] = item_style
+            # ---- HA / KIT rollups (based on product item_type == 'ha') ----
+            if item_type == 'ha':
+                row['ha_name'] = pname
+                row['ha_category'] = item_style
+                row['ha_colour'] = getattr(prod, 'color', '') or ''
+                if rec_val == 'yes':
+                    row['order_type'] = 'Rechargeable'
+                else:
+                    row['order_type'] = 'Non Rechargeable'
+
+                row['ha_mrp'] = mrp
+                row['ha_qty'] = qty_demand
+                row['discount'] = disc
 
                 if is_binaural:
-                    # Binaural HA/KIT: use MRP directly (not qty * MRP)
-                    row['order_mrp'] += mrp
-                    row['order_val_after_disc'] += subtotal if subtotal else mrp
+                    # Binaural HA line -> use MRP value only
+                    row['order_mrp'] = mrp
+                    row['order_val_after_disc'] = subtotal if subtotal else mrp
                 else:
-                    # Non-binaural HA/KIT: standard qty * MRP
-                    row['order_mrp'] += mrp * qty_demand
-                    row['order_val_after_disc'] += subtotal
-                row['discount'] += disc
+                    # Non-binaural HA line -> qty * MRP
+                    row['order_mrp'] = mrp * qty_demand
+                    row['order_val_after_disc'] = subtotal
 
-            else:
-                # All other lines remain unchanged
-                row['order_mrp'] += mrp * qty_demand
-                row['discount'] += disc
-                row['order_val_after_disc'] += subtotal
+        # Fallback if no HA line found -> still keep order_type from flags
+        if not row['order_type']:
+            row['order_type'] = 'Rechargeable' if has_yes else 'Non Rechargeable'
 
         # ---------- Flatten combined buckets ----------
         def fmt_num(n):
@@ -839,13 +841,6 @@ class StockPicking(models.Model):
         )
         row['accessory_discount'] = join_vals(buckets['accessories'], 4)
         row['accessory_val_after_disc'] = join_vals(buckets['accessories'], 3)
-
-        if has_yes:
-            row['order_type'] = 'Rechargeable'
-        elif has_no:
-            row['order_type'] = 'Non Rechargeable'
-        else:
-            row['order_type'] = 'Non Rechargeable'
 
         return row
 
