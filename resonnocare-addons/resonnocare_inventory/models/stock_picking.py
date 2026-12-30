@@ -721,31 +721,40 @@ class StockPicking(models.Model):
                 elif 'accessor' in low_name:
                     style = 'accessories'
 
+            matched_specific = False
+
             if style == 'receiver':
+                matched_specific = True
                 if is_left:
                     self._add_combined_product(buckets['receiver_left'], pname, qty_demand, mrp, subtotal, disc)
                 if is_right or not (is_left or is_right):
                     self._add_combined_product(buckets['receiver_right'], pname, qty_demand, mrp, subtotal, disc)
 
             elif style == 'sleeve':
+                matched_specific = True
                 self._add_combined_product(buckets['sleeve'], pname, qty_demand, mrp, subtotal, disc)
 
             elif style == 'dome':
+                matched_specific = True
                 self._add_combined_product(buckets['dome'], pname, qty_demand, mrp, subtotal, disc)
 
             elif style == 'ear_tip':
+                matched_specific = True
                 self._add_combined_product(buckets['ear_tip'], pname, qty_demand, mrp, subtotal, disc)
 
             elif style == 'slim_tube':
+                matched_specific = True
                 if is_left:
                     self._add_combined_product(buckets['slim_tube_left'], pname, qty_demand, mrp, subtotal, disc)
                 if is_right or not (is_left or is_right):
                     self._add_combined_product(buckets['slim_tube_right'], pname, qty_demand, mrp, subtotal, disc)
 
             elif style == 'thin_tube':
+                matched_specific = True
                 self._add_combined_product(buckets['thin_tube'], pname, qty_demand, mrp, subtotal, disc)
 
             elif style == 'charger' or charger_display:
+                matched_specific = True
                 ch_name = str(charger_display or pname)
                 if charger_display:
                     if ch_name not in buckets['charger_name_only']:
@@ -754,12 +763,14 @@ class StockPicking(models.Model):
                     self._add_combined_product(buckets['charger_full'], ch_name, qty_demand, mrp, subtotal, disc)
 
             elif style == 'mould':
+                matched_specific = True
                 self._add_combined_product(buckets['mould'], pname, qty_demand, mrp, subtotal, disc)
 
             elif style == 'accessories':
+                matched_specific = True
                 self._add_combined_product(buckets['accessories'], pname, qty_demand, mrp, subtotal, disc)
 
-            # ---- HA / KIT rollups (based on product item_type == 'ha') ----
+            # ---- HA line handling ----
             if item_type == 'ha':
                 row['ha_name'] = pname
                 row['ha_category'] = item_style
@@ -774,13 +785,15 @@ class StockPicking(models.Model):
                 row['discount'] = disc
 
                 if is_binaural:
-                    # Binaural HA line -> use MRP value only
                     row['order_mrp'] = mrp
-                    row['order_val_after_disc'] = mrp - disc 
+                    row['order_val_after_disc'] = mrp - disc
                 else:
-                    # Non-binaural HA line -> qty * MRP
                     row['order_mrp'] = mrp * qty_demand
                     row['order_val_after_disc'] = (qty_demand * mrp) - disc
+            else:
+                # Any remaining line not matched to a specific section -> Accessories
+                if not matched_specific:
+                    self._add_combined_product(buckets['accessories'], pname, qty_demand, mrp, subtotal, disc)
 
         # Fallback if no HA line found -> still keep order_type from flags
         if not row['order_type']:
