@@ -1124,7 +1124,7 @@ class ResonnocareAppointment(models.Model):
             "move_ids_without_package": move_vals,
         })
 
-        # supply_picking.action_confirm()
+        supply_picking.action_confirm()
 
         # lot_ids is inverse-only — apply serials after confirm, then reserve
         if serials_by_move_index:

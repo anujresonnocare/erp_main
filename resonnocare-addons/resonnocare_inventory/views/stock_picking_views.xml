@@ -179,7 +179,7 @@
         <field name="name">Order for Supply</field>
         <field name="res_model">stock.picking</field>
         <field name="view_mode">list,form</field>
-        <field name="domain">[('picking_type_id.name', 'ilike', 'HO to Goods In Transit'),('state','=','draft')]</field>
+        <field name="domain">[('picking_type_id.name', 'ilike', 'HO to Goods In Transit'),('state','in', ('confirmed','assigned','draft'))]</field>
         <field name="context">{'create': False}</field>
     </record>
 
@@ -187,7 +187,7 @@
         <field name="name">Dispatch Planning</field>
         <field name="res_model">stock.picking</field>
         <field name="view_mode">list,form</field>
-        <field name="domain">[('picking_type_id.name', 'ilike', 'HO to Goods In Transit'), ('state','in', ('confirmed','assigned','waiting'))]</field>
+        <field name="domain">[('picking_type_id.name', 'ilike', 'HO to Goods In Transit'), ('state','in', ('waiting'))]</field>
         <field name="context">{'create': False}</field>
     </record>
 
