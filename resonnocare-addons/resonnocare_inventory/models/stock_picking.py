@@ -631,10 +631,10 @@ class StockPicking(models.Model):
             'picking_name': picking.name,
             'patient_id': patient_id_val,
             'patient_name': partner.name or '',
-            'clinic_name': clinic.name or '',
             'clinic_code': clinic.clinic_code or '',
-            'region': clinic.region or '',
+            'clinic_name': clinic.name or '',
             'clinic_city': clinic.city or '',
+            'region': clinic.region or '',
             'po_number': po_names,
             'po_date': po_dates,
             'ha_name': '',
@@ -648,9 +648,7 @@ class StockPicking(models.Model):
             'ha_category': '',
 
             'receiver_right': [],
-            'receiver_right_flag': 0,
             'receiver_left': [],
-            'receiver_left_flag': 0,
 
             'sleeve_qty': [],
             'sleeve_type': [],
@@ -662,9 +660,7 @@ class StockPicking(models.Model):
             'ear_tip_type': [],
 
             'slim_tube_right': [],
-            'slim_tube_right_flag': 0,
             'slim_tube_left': [],
-            'slim_tube_left_flag': 0,
 
             'thin_tube_qty': [],
             'thin_tube_type': [],
@@ -673,7 +669,6 @@ class StockPicking(models.Model):
             'charger_qty': [],
             'charger_mrp': [],
             'charger_value': [],
-            'charger_flag': 0,
 
             'mould_name': [],
             'mould_qty': [],
@@ -688,7 +683,6 @@ class StockPicking(models.Model):
             'accessory_val_after_disc': [],
         }
 
-        # Track rechargeable from product_id.rechargeable ('yes' / 'no')
         has_yes = False
         has_no = False
 
@@ -739,51 +733,58 @@ class StockPicking(models.Model):
 
             qty_str = str(int(qty_demand) if qty_demand == int(qty_demand) else qty_demand)
 
+            # ---- Receiver ----
             if style == 'receiver':
                 if is_left:
                     row['receiver_left'].append(pname)
-                    row['receiver_left_flag'] = 1
                 if is_right or not (is_left or is_right):
                     row['receiver_right'].append(pname)
-                    row['receiver_right_flag'] = 1
 
+            # ---- Sleeve ----
             elif style == 'sleeve':
                 row['sleeve_qty'].append(qty_str)
                 row['sleeve_type'].append(pname)
 
+            # ---- Dome ----
             elif style == 'dome':
                 row['dome_qty'].append(qty_str)
                 row['dome_type'].append(pname)
 
+            # ---- Ear Tip ----
             elif style == 'ear_tip':
                 row['ear_tip_qty'].append(qty_str)
                 row['ear_tip_type'].append(pname)
 
+            # ---- Slim Tube ----
             elif style == 'slim_tube':
                 if is_left:
                     row['slim_tube_left'].append(pname)
-                    row['slim_tube_left_flag'] = 1
                 if is_right or not (is_left or is_right):
                     row['slim_tube_right'].append(pname)
-                    row['slim_tube_right_flag'] = 1
 
+            # ---- Thin Tube ----
             elif style == 'thin_tube':
                 row['thin_tube_qty'].append(qty_str)
                 row['thin_tube_type'].append(pname)
 
+            # ---- Charger ----
+            # If move.charger_id is present -> only Name, no Qty/MRP/Value
+            # If separate Charger line -> Name + Qty + MRP + Value
             elif style == 'charger' or charger_display:
-                row['charger_flag'] = 1
                 row['charger_name'].append(str(charger_display or pname))
-                row['charger_qty'].append(qty_str)
-                row['charger_mrp'].append(str(mrp))
-                row['charger_value'].append(str(subtotal))
+                if not charger_display:
+                    row['charger_qty'].append(qty_str)
+                    row['charger_mrp'].append(str(mrp))
+                    row['charger_value'].append(str(subtotal))
 
+            # ---- Mould ----
             elif style == 'mould':
                 row['mould_name'].append(pname)
                 row['mould_qty'].append(qty_str)
                 row['mould_mrp'].append(str(mrp))
                 row['mould_value'].append(str(subtotal))
 
+            # ---- Accessories ----
             elif style == 'accessories':
                 row['accessory_name'].append(pname)
                 row['accessory_mrp'].append(str(mrp))
@@ -792,6 +793,7 @@ class StockPicking(models.Model):
                 row['accessory_discount'].append(str(disc))
                 row['accessory_val_after_disc'].append(str(subtotal))
 
+            # ---- Rollups ----
             if style in ('kit', 'receiver', 'other') or 'kit' in low_name:
                 row['ha_mrp'] += mrp
                 row['ha_qty'] += qty_demand
@@ -809,7 +811,7 @@ class StockPicking(models.Model):
             if isinstance(v, list):
                 row[k] = ', '.join([str(x) for x in v if x not in (None, '')])
 
-        # Set Order Type based on product.rechargeable ('yes' -> Rechargeable, else Non Rechargeable)
+        # Set Order Type based on product.rechargeable
         if has_yes:
             row['order_type'] = 'Rechargeable'
         elif has_no:
@@ -820,7 +822,7 @@ class StockPicking(models.Model):
         return row
 
     # =========================================================
-    # EXCEL EXPORT — VERTICAL HEADERS, 1 COLUMN PER PICKING
+    # EXCEL EXPORT — EXACT 43 VERTICAL HEADERS, 1 COLUMN PER PICKING
     # =========================================================
     def action_download_order_for_supply_excel(self):
         if not self:
@@ -844,6 +846,7 @@ class StockPicking(models.Model):
         date_format = workbook.add_format({'num_format': 'dd/mm/yyyy'})
         float_format = workbook.add_format({'num_format': '#,##0.00'})
 
+        # EXACT 43 headers requested (no extra section header rows)
         vertical_headers = [
             ('Patient ID', 'patient_id'),
             ('Patient Name', 'patient_name'),
@@ -862,41 +865,27 @@ class StockPicking(models.Model):
             ('Order Value after Discount (Rs.)', 'order_val_after_disc'),
             ('HA Colour', 'ha_colour'),
             ('HA Category (Item Style)', 'ha_category'),
-
-            ('Receiver', 'receiver_right_flag'),
             ('Receiver Size & Type IF RIC (RIGHT)', 'receiver_right'),
-            ('Receiver', 'receiver_left_flag'),
             ('Receiver Size & Type IF RIC (LEFT)', 'receiver_left'),
-
-            ('Sleeve', 'sleeve_qty'),
+            ('Sleeve Qty', 'sleeve_qty'),
             ('Sleeve Type & Size', 'sleeve_type'),
-
-            ('Dome', 'dome_qty'),
+            ('Dome Qty', 'dome_qty'),
             ('Dome Type & Size', 'dome_type'),
-
-            ('Ear Tip', 'ear_tip_qty'),
+            ('Ear Tip Qty', 'ear_tip_qty'),
             ('Ear Tip Type & Size', 'ear_tip_type'),
-
-            ('Slim Tube', 'slim_tube_right_flag'),
             ('Slim Tube Type & Size (RIGHT)', 'slim_tube_right'),
-            ('Slim Tube', 'slim_tube_left_flag'),
             ('Slim Tube Type & Size (LEFT)', 'slim_tube_left'),
-
-            ('Thin Tube', 'thin_tube_qty'),
+            ('Thin Tube Qty', 'thin_tube_qty'),
             ('Thin Tube Type & Size', 'thin_tube_type'),
-
-            ('Charger', 'charger_flag'),
             ('Charger Name if Rechargeable', 'charger_name'),
             ('Charger Qty', 'charger_qty'),
             ('Charger MRP (Rs.)', 'charger_mrp'),
             ('Charger Order Value (Rs.)', 'charger_value'),
-
-            ('Mould', 'mould_name'),
+            ('Mould Name', 'mould_name'),
             ('Mould Qty', 'mould_qty'),
             ('Mould MRP (Rs.)', 'mould_mrp'),
             ('Mould Order Value (Rs.)', 'mould_value'),
-
-            ('Accessories', 'accessory_name'),
+            ('Accessory Name', 'accessory_name'),
             ('Accesory MRP (Rs.)', 'accessory_mrp'),
             ('Accessory Qty', 'accessory_qty'),
             ('Accesory Order MRP (Rs.)', 'accessory_order_mrp'),
@@ -904,6 +893,7 @@ class StockPicking(models.Model):
             ('Accessory Order Val after disc (Rs.)', 'accessory_val_after_disc'),
         ]
 
+        # Column A = ITEM STYLE label, Columns B.. = one per picking
         sheet.write(0, 0, 'ITEM STYLE', header_format)
         sheet.set_column(0, 0, 44)
         for idx, rdata in enumerate(rows, start=1):
