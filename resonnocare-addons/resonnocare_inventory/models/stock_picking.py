@@ -780,7 +780,7 @@ class StockPicking(models.Model):
                 else:
                     # Non-binaural HA line -> qty * MRP
                     row['order_mrp'] = mrp * qty_demand
-                    row['order_val_after_disc'] = qty_demand * (mrp - disc)
+                    row['order_val_after_disc'] = (qty_demand * mrp) - disc
 
         # Fallback if no HA line found -> still keep order_type from flags
         if not row['order_type']:
