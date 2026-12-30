@@ -66,7 +66,7 @@ class StockMove(models.Model):
             if move.product_id.product_tmpl_id.is_binaural:
                 move.sub_total = ( move.product_id.product_tmpl_id.list_price - move.discount_fixed_amount)
             else:
-                move.sub_total = (move.product_uom_qty * move.list_price) - move.discount_fixed_amount
+                move.sub_total = (move.product_uom_qty * move.product_id.product_tmpl_id.list_price) - move.discount_fixed_amount
 
 
     @api.depends("product_id", "product_uom_qty", "location_id", "state")
