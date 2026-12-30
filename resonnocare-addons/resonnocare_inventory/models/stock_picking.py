@@ -776,11 +776,11 @@ class StockPicking(models.Model):
                 if is_binaural:
                     # Binaural HA line -> use MRP value only
                     row['order_mrp'] = mrp
-                    row['order_val_after_disc'] = subtotal if subtotal else mrp
+                    row['order_val_after_disc'] = mrp - disc 
                 else:
                     # Non-binaural HA line -> qty * MRP
                     row['order_mrp'] = mrp * qty_demand
-                    row['order_val_after_disc'] = subtotal
+                    row['order_val_after_disc'] = qty_demand * (mrp - disc)
 
         # Fallback if no HA line found -> still keep order_type from flags
         if not row['order_type']:
