@@ -8,16 +8,12 @@ from dateutil.relativedelta import relativedelta
 from odoo import _, api, fields, models
 from odoo.exceptions import UserError
 
-import base64
 import io
 import xlsxwriter
-from odoo import models
-
 
 
 class StockPicking(models.Model):
     _inherit = "stock.picking"
-
 
     custom_process_status = fields.Selection([
         ('pending', 'Order Process Pending'),
@@ -28,26 +24,24 @@ class StockPicking(models.Model):
         ('delivered', 'Delivered to Customer'),
     ], string='Process Status', compute='_compute_custom_process_status', store=True, tracking=True)
 
-    sale_order = fields.Many2one("sale.order",string="Sale order")
+    sale_order = fields.Many2one("sale.order", string="Sale order")
 
     @api.depends('state', 'picking_type_code', 'is_clinic_supply', 'stn_acknowledged_by_id', 'location_dest_id')
     def _compute_custom_process_status(self):
         for picking in self:
             status = 'pending'
-            
+
             if picking.picking_type_code == 'internal':
                 if picking.is_clinic_supply:
-                    if picking.state  == 'draft':
+                    if picking.state == 'draft':
                         status = 'pending'
                     elif picking.state == 'confirmed':
                         status = 'processed'
                     elif picking.state == 'assigned':
-                        status = 'from_ho' # Acknowledged by clinic
+                        status = 'from_ho'
                     elif picking.state == 'done':
-                        status = 'from_clinic' # Done by HO, waiting for clinic GRN ack
-                            
+                        status = 'from_clinic'
                 else:
-                    # Internal transfer from HO to HO (e.g., Return Warehouse)
                     if picking.state == 'done':
                         status = 'from_ho'
                     else:
@@ -65,8 +59,8 @@ class StockPicking(models.Model):
                 if picking.state == 'done':
                     status = 'delivered'
                 else:
-                    status = 'from_clinic' # Being processed from clinic stock
-            
+                    status = 'from_clinic'
+
             picking.custom_process_status = status
 
     stn_number = fields.Char(
@@ -75,7 +69,6 @@ class StockPicking(models.Model):
         readonly=True,
         index=True,
     )
-
 
     stn_acknowledged_by_id = fields.Many2one(
         "res.users",
@@ -120,11 +113,9 @@ class StockPicking(models.Model):
     docket_file_name = fields.Char(string="Docket Filename", copy=False)
     dispatch_done = fields.Boolean("Dispatched Done")
 
-
     auto_po_ids = fields.One2many(
         'purchase.order', 'origin_picking_id', string="Auto-Created POs"
     )
-
 
     def action_print_final_invoice(self):
         self.ensure_one()
@@ -157,7 +148,6 @@ class StockPicking(models.Model):
         for move in self.move_ids:
             if move.state in ('done', 'cancel'):
                 continue
-            # Calculate available quantity in source location
             available_qty = self.env['stock.quant']._get_available_quantity(
                 move.product_id, move.location_id
             )
@@ -170,7 +160,6 @@ class StockPicking(models.Model):
         self.ensure_one()
         po_lines = []
         for move in moves:
-            # Find vendor from product's vendor pricelist
             seller = move.product_id._select_seller(
                 quantity=move.product_uom_qty,
                 uom_id=move.product_uom,
@@ -198,7 +187,6 @@ class StockPicking(models.Model):
             "Purchase Order %s has been automatically created for the shortage products."
         ) % po.name)
 
-
     @api.depends("picking_type_code", "location_dest_id")
     def _compute_supply_clinic_id(self):
         clinic_model = self.env["resonnocare.clinic"].sudo()
@@ -217,7 +205,6 @@ class StockPicking(models.Model):
             if clinic:
                 picking.supply_clinic_id = clinic
                 picking.is_clinic_supply = True
-
 
     def _is_clinic_destination_location(self):
         self.ensure_one()
@@ -246,7 +233,6 @@ class StockPicking(models.Model):
         )
 
     def _is_user_clinic_source_location(self):
-        """Check if the outgoing picking is FROM the user's clinic warehouse"""
         self.ensure_one()
         user = self.env.user.sudo()
         clinic = user.clinic_id or user.employee_id.clinic_id
@@ -263,7 +249,6 @@ class StockPicking(models.Model):
 
     @api.depends("picking_type_code", "is_clinic_supply", "origin")
     def _compute_is_supply_eligible(self):
-        # Guard: during early module upgrade, dependent models may not be loaded yet
         try:
             appointment_model = self.env["resonnocare.appointment"]
             approval_model = self.env["resonnocare.advance.approval.request"]
@@ -294,12 +279,10 @@ class StockPicking(models.Model):
             total_order = sale.amount_total or 0.0
             total_paid = appointment._get_total_paid_for_sale(sale)
 
-            # Eligible if FULL payment done
             if total_paid >= total_order:
                 picking.is_supply_eligible = True
                 continue
 
-            # Eligible if Min Advance Request EXISTS and APPROVED
             approved = approval_model.search_count(
                 [("sale_order_id", "=", sale.id), ("state", "=", "approved")]
             )
@@ -315,26 +298,8 @@ class StockPicking(models.Model):
                 and picking._is_user_clinic_destination()
             )
 
-    # @api.model_create_multi
-    # def create(self, vals_list):
-    #     for vals in vals_list:
-    #         picking_type = False
-    #         if vals.get("picking_type_id"):
-    #             picking_type = self.env["stock.picking.type"].browse(vals["picking_type_id"])
-    #         code = (
-    #             vals.get("picking_type_code")
-    #             or (picking_type.code if picking_type else False)
-    #         )
-    #         if code == "internal" and not vals.get("stn_number"):
-    #             vals["stn_number"] = self.env["ir.sequence"].next_by_code("resonnocare.grn") or self.env["ir.sequence"].next_by_code("resonnocare.stn")
-    #     return super().create(vals_list)
-
     def button_validate(self):
         for picking in self:
-            
-            # ============================================
-            # VALIDATION 1: Internal transfers (GRN input)
-            # ============================================
             if picking.picking_type_code == "internal":
                 if not picking._is_clinic_destination_location():
                     continue
@@ -385,7 +350,6 @@ class StockPicking(models.Model):
                         )
 
             elif picking.picking_type_code == "outgoing":
-                # Check if clinic has acknowledged the GRN for received stock of this specific order
                 if picking._is_user_clinic_source_location():
                     clinic = self.env.user.clinic_id or self.env.user.employee_id.clinic_id
                     if clinic and clinic.stock_location_id:
@@ -399,17 +363,15 @@ class StockPicking(models.Model):
                             origins.append(picking.origin)
 
                         if origins:
-                            # Check if there are pending/unacknowledged internal transfers for this specific order/appointment
                             pending_grns = self.search([
                                 ("picking_type_code", "=", "internal"),
                                 ("state", "=", "done"),
                                 ("location_dest_id", "child_of", clinic.stock_location_id.id),
                                 ("origin", "in", origins),
-                                ("stn_acknowledged_by_id", "=", False),  # Not acknowledged
+                                ("stn_acknowledged_by_id", "=", False),
                             ])
-                            
+
                             if pending_grns:
-                                # List the pending GRN numbers
                                 pending_grn_numbers = ", ".join([grn.stn_number or grn.name for grn in pending_grns])
                                 raise UserError(
                                     _(
@@ -462,10 +424,10 @@ class StockPicking(models.Model):
         return res
 
     def action_acknowledge_stn(self):
-        for picking in self:   
+        for picking in self:
             picking.sudo().write(
-                {   
-                    "stn_number" : self.env["ir.sequence"].next_by_code("resonnocare.grn") or self.env["ir.sequence"].next_by_code("resonnocare.stn"),
+                {
+                    "stn_number": self.env["ir.sequence"].next_by_code("resonnocare.grn") or self.env["ir.sequence"].next_by_code("resonnocare.stn"),
                     "stn_acknowledged_by_id": self.env.user.id,
                     "stn_acknowledged_on": fields.Datetime.now(),
                 }
@@ -474,8 +436,6 @@ class StockPicking(models.Model):
 
     def action_mark_dispatched(self):
         for picking in self:
-            # if picking.picking_type_code != "internal" or not picking.is_clinic_supply:
-            #     raise UserError(_("Dispatch is available only for clinic supply transfers."))
             if picking.state in ("done", "cancel"):
                 raise UserError(_("Only open transfers can be marked as dispatched."))
             if not picking.courier_name or not picking.docket_number:
@@ -484,22 +444,12 @@ class StockPicking(models.Model):
         return self.button_validate()
 
     def action_goods_returned_to_ho(self):
-        """ Validate return picking from Clinic to GIT """
         for picking in self:
             if picking.state in ("done", "cancel"):
                 raise UserError(_("Only open transfers can be dispatched."))
-            # For clinics, they must provide courier details before returning
             if not picking.note or "Courier Details:" not in picking.note:
-                # Assuming courier details are saved in note during wizard or manually
                 pass
         return self.button_validate()
-
-    # def action_grn_receive_at_ho(self):
-    #     """ Validate receipt picking from GIT to Return Warehouse """
-    #     for picking in self:
-    #         if picking.state in ("done", "cancel"):
-    #             raise UserError(_("Only open transfers can be received."))
-    #     return True
 
     def action_open_clinic_incoming_receipts(self):
         user = self.env.user.sudo()
@@ -509,13 +459,8 @@ class StockPicking(models.Model):
                 "Clinic warehouse/stock location is not configured for this user."
             )
 
-        # domain = [
-        #     ("state", "!=", "cancel"),
-        #     ("picking_type_code", "=", "internal"),
-        #     ("location_dest_id", "child_of", clinic.stock_location_id.id),
-        # ]
-
-        domain = [('picking_type_id.name', 'ilike', 'Goods In Transit To Clinic'),('state','in', ('draft','confirmed','assigned','waiting'))]
+        domain = [('picking_type_id.name', 'ilike', 'Goods In Transit To Clinic'),
+                  ('state', 'in', ('draft', 'confirmed', 'assigned', 'waiting'))]
 
         return {
             "type": "ir.actions.act_window",
@@ -557,14 +502,12 @@ class StockPicking(models.Model):
                 "Clinic warehouse/stock location is not configured for this user."
             )
 
-        # domain = [
-        #     ("state", "=", "assigned"),
-        #     ("picking_type_code", "=", "internal"),
-        #     ("location_dest_id", "child_of", clinic.stock_location_id.id),
-        #     ("stn_acknowledged_by_id", "=", False),
-        # ]
-
-        domain = [('picking_type_id.name', 'ilike', 'Goods In Transit To Clinic'),("location_dest_id", "child_of", clinic.stock_location_id.id),("stn_acknowledged_by_id", "=", False),('state','in', ('draft','confirmed','assigned','waiting'))]
+        domain = [
+            ('picking_type_id.name', 'ilike', 'Goods In Transit To Clinic'),
+            ("location_dest_id", "child_of", clinic.stock_location_id.id),
+            ("stn_acknowledged_by_id", "=", False),
+            ('state', 'in', ('draft', 'confirmed', 'assigned', 'waiting'))
+        ]
 
         return {
             "type": "ir.actions.act_window",
@@ -574,7 +517,6 @@ class StockPicking(models.Model):
             "domain": domain,
             "context": {"create": False},
         }
-
 
     def action_open_clinic_grn_acknowledgement(self):
         return self.action_open_clinic_incoming_receipts()
@@ -593,44 +535,38 @@ class StockPicking(models.Model):
         records = self.browse(active_ids).exists()
         if records:
             return records
-        
-        # Get all supply orders
+
         all_pickings = self.search(self._get_order_for_supply_domain(), order="create_date desc")
-        
-        # ✅ FILTER: Show if (Min Advance Request EXISTS + APPROVED) OR FULL PAYMENT
+
         valid_pickings = self.env["stock.picking"]
         appointment_model = self.env["resonnocare.appointment"]
-        
+
         for picking in all_pickings:
             if not picking.origin:
                 valid_pickings |= picking
                 continue
-            
-            # Try to find related appointment
+
             appointment = appointment_model.search(
                 ["|", ("appointment_id", "=", picking.origin), ("name", "=", picking.origin)],
                 limit=1,
             )
-            
+
             if not appointment or not appointment.sale_order_id:
                 valid_pickings |= picking
                 continue
-            
-            # Check payment status
+
             sale = appointment._get_effective_sale_order()
             if not sale:
                 valid_pickings |= picking
                 continue
-            
+
             total_order = (sale.amount_total or 0.0)
             total_paid = appointment._get_total_paid_for_sale(sale)
-            
-            # ✅ Show if FULL payment (100%)
+
             if total_paid >= total_order:
                 valid_pickings |= picking
                 continue
-            
-            # ✅ Show if Min Advance Request EXISTS + is APPROVED
+
             approved_request = self.env["resonnocare.advance.approval.request"].search(
                 [
                     ("sale_order_id", "=", sale.id),
@@ -638,139 +574,361 @@ class StockPicking(models.Model):
                 ],
                 limit=1,
             )
-            
+
             if approved_request:
                 valid_pickings |= picking
-        
+
         return valid_pickings
 
+    # =========================================================
+    # ITEM STYLE CLASSIFIER
+    # =========================================================
+    def _classify_item_style(self, item_style):
+        s = (item_style or '').strip().lower()
+        if 'receiver' in s or 'ric' in s or 'xreceiver' in s:
+            return 'receiver'
+        if 'sleeve' in s:
+            return 'sleeve'
+        if 'dome' in s:
+            return 'dome'
+        if 'ear tip' in s or 'eartip' in s:
+            return 'ear_tip'
+        if 'slim tube' in s:
+            return 'slim_tube'
+        if 'thin tube' in s:
+            return 'thin_tube'
+        if 'charger' in s:
+            return 'charger'
+        if 'mould' in s or 'mold' in s:
+            return 'mould'
+        if 'accessor' in s:
+            return 'accessories'
+        if 'kit' in s:
+            return 'kit'
+        return 'other'
 
+    def _collect_order_for_supply_picking_row(self, picking):
+        """Build a flat dict for 1 picking (single vertical column)."""
+        partner = picking.partner_id
+        clinic = picking.supply_clinic_id
+        auto_pos = picking.auto_po_ids
+
+        patient_id_val = ''
+        if partner:
+            patient_rec = getattr(partner, 'patient_id', False)
+            if patient_rec:
+                patient_id_val = patient_rec.id if hasattr(patient_rec, 'id') else patient_rec
+            else:
+                patient_id_val = partner.ref or partner.id or ''
+
+        po_names = ', '.join(auto_pos.mapped('name')) if auto_pos else ''
+        po_dates = ', '.join(
+            po.date_approve.strftime('%Y-%m-%d %H:%M:%S')
+            for po in auto_pos if po.date_approve
+        ) if auto_pos else ''
+
+        row = {
+            'picking_name': picking.name,
+            'patient_id': patient_id_val,
+            'patient_name': partner.name or '',
+            'clinic_name': clinic.name or '',
+            'clinic_code': clinic.clinic_code or '',
+            'region': clinic.region or '',
+            'clinic_city': clinic.city or '',
+            'po_number': po_names,
+            'po_date': po_dates,
+            'ha_name': '',
+            'order_type': '',
+            'ha_mrp': 0.0,
+            'ha_qty': 0.0,
+            'order_mrp': 0.0,
+            'discount': 0.0,
+            'order_val_after_disc': 0.0,
+            'ha_colour': '',
+            'ha_category': '',
+
+            'receiver_right': [],
+            'receiver_right_flag': 0,
+            'receiver_left': [],
+            'receiver_left_flag': 0,
+
+            'sleeve_qty': [],
+            'sleeve_type': [],
+
+            'dome_qty': [],
+            'dome_type': [],
+
+            'ear_tip_qty': [],
+            'ear_tip_type': [],
+
+            'slim_tube_right': [],
+            'slim_tube_right_flag': 0,
+            'slim_tube_left': [],
+            'slim_tube_left_flag': 0,
+
+            'thin_tube_qty': [],
+            'thin_tube_type': [],
+
+            'charger_name': [],
+            'charger_qty': [],
+            'charger_mrp': [],
+            'charger_value': [],
+            'charger_flag': 0,
+
+            'mould_name': [],
+            'mould_qty': [],
+            'mould_mrp': [],
+            'mould_value': [],
+
+            'accessory_name': [],
+            'accessory_mrp': [],
+            'accessory_qty': [],
+            'accessory_order_mrp': [],
+            'accessory_discount': [],
+            'accessory_val_after_disc': [],
+        }
+
+        # Track rechargeable from product_id.rechargeable ('yes' / 'no')
+        has_yes = False
+        has_no = False
+
+        moves = picking.move_ids_without_package or picking.move_ids
+        for move in moves:
+            prod = move.product_id
+            item_style = getattr(prod, 'item_style', '') or ''
+            style = self._classify_item_style(item_style)
+            pname = prod.display_name or ''
+
+            # Rechargeable check from product
+            rec_val = (getattr(prod, 'rechargeable', '') or '').lower()
+            if rec_val == 'yes':
+                has_yes = True
+            elif rec_val == 'no':
+                has_no = True
+
+            qty_demand = move.product_uom_qty or 0.0
+            qty_done = move.quantity or 0.0
+            mrp = move.list_price if move.list_price else (prod.list_price or 0.0)
+            disc = move.discount_fixed_amount or 0.0
+            subtotal = move.sub_total or 0.0
+
+            is_left = bool(move.is_left_ear)
+            is_right = bool(move.is_right_ear)
+            charger_display = move.charger_id.display_name if move.charger_id else ''
+
+            low_name = pname.lower()
+            if style == 'other':
+                if 'receiver' in low_name:
+                    style = 'receiver'
+                elif 'sleeve' in low_name:
+                    style = 'sleeve'
+                elif 'dome' in low_name:
+                    style = 'dome'
+                elif 'ear tip' in low_name or 'eartip' in low_name:
+                    style = 'ear_tip'
+                elif 'slim tube' in low_name:
+                    style = 'slim_tube'
+                elif 'thin tube' in low_name:
+                    style = 'thin_tube'
+                elif charger_display or 'charger' in low_name:
+                    style = 'charger'
+                elif 'mould' in low_name or 'mold' in low_name:
+                    style = 'mould'
+                elif 'accessor' in low_name:
+                    style = 'accessories'
+
+            qty_str = str(int(qty_demand) if qty_demand == int(qty_demand) else qty_demand)
+
+            if style == 'receiver':
+                if is_left:
+                    row['receiver_left'].append(pname)
+                    row['receiver_left_flag'] = 1
+                if is_right or not (is_left or is_right):
+                    row['receiver_right'].append(pname)
+                    row['receiver_right_flag'] = 1
+
+            elif style == 'sleeve':
+                row['sleeve_qty'].append(qty_str)
+                row['sleeve_type'].append(pname)
+
+            elif style == 'dome':
+                row['dome_qty'].append(qty_str)
+                row['dome_type'].append(pname)
+
+            elif style == 'ear_tip':
+                row['ear_tip_qty'].append(qty_str)
+                row['ear_tip_type'].append(pname)
+
+            elif style == 'slim_tube':
+                if is_left:
+                    row['slim_tube_left'].append(pname)
+                    row['slim_tube_left_flag'] = 1
+                if is_right or not (is_left or is_right):
+                    row['slim_tube_right'].append(pname)
+                    row['slim_tube_right_flag'] = 1
+
+            elif style == 'thin_tube':
+                row['thin_tube_qty'].append(qty_str)
+                row['thin_tube_type'].append(pname)
+
+            elif style == 'charger' or charger_display:
+                row['charger_flag'] = 1
+                row['charger_name'].append(str(charger_display or pname))
+                row['charger_qty'].append(qty_str)
+                row['charger_mrp'].append(str(mrp))
+                row['charger_value'].append(str(subtotal))
+
+            elif style == 'mould':
+                row['mould_name'].append(pname)
+                row['mould_qty'].append(qty_str)
+                row['mould_mrp'].append(str(mrp))
+                row['mould_value'].append(str(subtotal))
+
+            elif style == 'accessories':
+                row['accessory_name'].append(pname)
+                row['accessory_mrp'].append(str(mrp))
+                row['accessory_qty'].append(qty_str)
+                row['accessory_order_mrp'].append(str(mrp * qty_demand))
+                row['accessory_discount'].append(str(disc))
+                row['accessory_val_after_disc'].append(str(subtotal))
+
+            if style in ('kit', 'receiver', 'other') or 'kit' in low_name:
+                row['ha_mrp'] += mrp
+                row['ha_qty'] += qty_demand
+                if not row['ha_name']:
+                    row['ha_name'] = pname
+                if not row['ha_category']:
+                    row['ha_category'] = item_style
+
+            row['order_mrp'] += mrp * qty_demand
+            row['discount'] += disc
+            row['order_val_after_disc'] += subtotal
+
+        # Join list fields
+        for k, v in list(row.items()):
+            if isinstance(v, list):
+                row[k] = ', '.join([str(x) for x in v if x not in (None, '')])
+
+        # Set Order Type based on product.rechargeable ('yes' -> Rechargeable, else Non Rechargeable)
+        if has_yes:
+            row['order_type'] = 'Rechargeable'
+        elif has_no:
+            row['order_type'] = 'Non Rechargeable'
+        else:
+            row['order_type'] = 'Non Rechargeable'
+
+        return row
+
+    # =========================================================
+    # EXCEL EXPORT — VERTICAL HEADERS, 1 COLUMN PER PICKING
+    # =========================================================
     def action_download_order_for_supply_excel(self):
         if not self:
             active_ids = self.env.context.get('active_ids', [])
             self = self.browse(active_ids)
 
+        seen = set()
+        pickings = self.env['stock.picking']
+        for p in self:
+            if p.id not in seen:
+                seen.add(p.id)
+                pickings |= p
+
+        rows = [self._collect_order_for_supply_picking_row(p) for p in pickings]
+
         output = io.BytesIO()
         workbook = xlsxwriter.Workbook(output, {'in_memory': True})
-        sheet = workbook.add_worksheet('Pickings Operations')
+        sheet = workbook.add_worksheet('Order For Supply')
 
         header_format = workbook.add_format({'bold': True, 'bg_color': '#D9E1F2', 'border': 1})
-        date_format = workbook.add_format({'num_format': 'yyyy-mm-dd hh:mm:ss'})
+        date_format = workbook.add_format({'num_format': 'dd/mm/yyyy'})
         float_format = workbook.add_format({'num_format': '#,##0.00'})
 
-        headers = [
-            'Contact/Patient ID',
-            'Contact',
-            'Clinic/Clinic Name',
-            'Clinic/Clinic Code',
-            'Clinic/Region',
-            'Clinic/City',
-            'Auto-Created POs/Display Name',
-            'Auto-Created POs/Confirmation Date',
-            'Operations/Product',
-            'Operations/Left Ear',
-            'Operations/Right Ear',
-            'Operations/Charger',
-            'Operations/MRP',
-            'Operations/Demand',
-            'Operations/Quantity',
-            'Operations/Discount Fixed',
-            'Operations/Subtotal',
+        vertical_headers = [
+            ('Patient ID', 'patient_id'),
+            ('Patient Name', 'patient_name'),
+            ('Clinic Code', 'clinic_code'),
+            ('Clinic Name', 'clinic_name'),
+            ('Clinic City Name', 'clinic_city'),
+            ('Region', 'region'),
+            ('PO Number', 'po_number'),
+            ('PO Date (DD/MM/YYYY)', 'po_date'),
+            ('HA Name', 'ha_name'),
+            ('Order Type (Rechargeable/Non Rechargeable)', 'order_type'),
+            ('HA / KIT MRP (Rs.)', 'ha_mrp'),
+            ('HA / KIT qty', 'ha_qty'),
+            ('Order MRP (Rs.)', 'order_mrp'),
+            ('Discount (Rs.)', 'discount'),
+            ('Order Value after Discount (Rs.)', 'order_val_after_disc'),
+            ('HA Colour', 'ha_colour'),
+            ('HA Category (Item Style)', 'ha_category'),
+
+            ('Receiver', 'receiver_right_flag'),
+            ('Receiver Size & Type IF RIC (RIGHT)', 'receiver_right'),
+            ('Receiver', 'receiver_left_flag'),
+            ('Receiver Size & Type IF RIC (LEFT)', 'receiver_left'),
+
+            ('Sleeve', 'sleeve_qty'),
+            ('Sleeve Type & Size', 'sleeve_type'),
+
+            ('Dome', 'dome_qty'),
+            ('Dome Type & Size', 'dome_type'),
+
+            ('Ear Tip', 'ear_tip_qty'),
+            ('Ear Tip Type & Size', 'ear_tip_type'),
+
+            ('Slim Tube', 'slim_tube_right_flag'),
+            ('Slim Tube Type & Size (RIGHT)', 'slim_tube_right'),
+            ('Slim Tube', 'slim_tube_left_flag'),
+            ('Slim Tube Type & Size (LEFT)', 'slim_tube_left'),
+
+            ('Thin Tube', 'thin_tube_qty'),
+            ('Thin Tube Type & Size', 'thin_tube_type'),
+
+            ('Charger', 'charger_flag'),
+            ('Charger Name if Rechargeable', 'charger_name'),
+            ('Charger Qty', 'charger_qty'),
+            ('Charger MRP (Rs.)', 'charger_mrp'),
+            ('Charger Order Value (Rs.)', 'charger_value'),
+
+            ('Mould', 'mould_name'),
+            ('Mould Qty', 'mould_qty'),
+            ('Mould MRP (Rs.)', 'mould_mrp'),
+            ('Mould Order Value (Rs.)', 'mould_value'),
+
+            ('Accessories', 'accessory_name'),
+            ('Accesory MRP (Rs.)', 'accessory_mrp'),
+            ('Accessory Qty', 'accessory_qty'),
+            ('Accesory Order MRP (Rs.)', 'accessory_order_mrp'),
+            ('Discount (Rs.)', 'accessory_discount'),
+            ('Accessory Order Val after disc (Rs.)', 'accessory_val_after_disc'),
         ]
 
-        for col, header in enumerate(headers):
-            sheet.write(0, col, header, header_format)
-        sheet.set_column(0, len(headers) - 1, 18)
+        sheet.write(0, 0, 'ITEM STYLE', header_format)
+        sheet.set_column(0, 0, 44)
+        for idx, rdata in enumerate(rows, start=1):
+            sheet.set_column(idx, idx, 30)
+            sheet.write(0, idx, f"Picking: {rdata['picking_name']}", header_format)
 
-        row_idx = 1
-        seen_pickings = set()
-
-        for picking in self:
-            if picking.id in seen_pickings:
-                continue
-            seen_pickings.add(picking.id)
-
-            partner = picking.partner_id
-            clinic = picking.supply_clinic_id
-            auto_pos = picking.auto_po_ids
-
-            # Patient ID from partner.patient_id (fallback to ref/id)
-            patient_id_val = ''
-            if partner:
-                patient_rec = getattr(partner, 'patient_id', False)
-                if patient_rec:
-                    if hasattr(patient_rec, 'id'):
-                        patient_id_val = patient_rec.id
-                    else:
-                        patient_id_val = patient_rec
+        for row_idx, (label, key) in enumerate(vertical_headers, start=1):
+            sheet.write(row_idx, 0, label, header_format)
+            for col_idx, rdata in enumerate(rows, start=1):
+                val = rdata.get(key, '')
+                if key in ('ha_mrp', 'ha_qty', 'order_mrp', 'discount', 'order_val_after_disc'):
+                    sheet.write_number(row_idx, col_idx, float(val or 0.0), float_format)
+                elif isinstance(val, int) and not isinstance(val, bool):
+                    sheet.write_number(row_idx, col_idx, val)
+                elif val in ('', None):
+                    sheet.write_blank(row_idx, col_idx, None)
                 else:
-                    patient_id_val = partner.ref or partner.id or ''
-
-            # Auto-Created POs fields
-            po_names = ', '.join(auto_pos.mapped('name')) if auto_pos else ''
-            po_dates = ', '.join(
-                po.date_approve.strftime('%Y-%m-%d %H:%M:%S')
-                for po in auto_pos if po.date_approve
-            ) if auto_pos else ''
-
-            base_vals = [
-                patient_id_val,
-                partner.name or '',
-                clinic.name or '',
-                clinic.clinic_code,
-                clinic.region,
-                clinic.city or '',
-                po_names,
-                po_dates,
-            ]
-
-            moves = picking.move_ids_without_package or picking.move_ids
-            if not moves:
-                sheet.write(row_idx, 0, base_vals[0])
-                sheet.write(row_idx, 1, base_vals[1])
-                sheet.write(row_idx, 2, base_vals[2])
-                sheet.write(row_idx, 3, base_vals[3])
-                sheet.write(row_idx, 4, base_vals[4])
-                sheet.write(row_idx, 5, base_vals[5])
-                sheet.write(row_idx, 6, base_vals[6])
-                sheet.write(row_idx, 7, base_vals[7])
-                row_idx += 1
-                continue
-
-            # Separate line per move
-            for move in moves:
-                left_ear = 'Yes' if move.is_left_ear else 'No'
-                right_ear = 'Yes' if move.is_right_ear else 'No'
-                charger = move.charger_id.display_name if move.charger_id else ''
-                mrp = move.list_price if move.list_price else (move.product_id.list_price or 0.0)
-
-                sheet.write(row_idx, 0, base_vals[0])
-                sheet.write(row_idx, 1, base_vals[1])
-                sheet.write(row_idx, 2, base_vals[2])
-                sheet.write(row_idx, 3, base_vals[3])
-                sheet.write(row_idx, 4, base_vals[4])
-                sheet.write(row_idx, 5, base_vals[5])
-                sheet.write(row_idx, 6, base_vals[6])
-                sheet.write(row_idx, 7, base_vals[7])
-
-                sheet.write(row_idx, 8, move.product_id.display_name or '')
-                sheet.write(row_idx, 9, left_ear)
-                sheet.write(row_idx, 10, right_ear)
-                sheet.write(row_idx, 11, charger)
-                sheet.write_number(row_idx, 12, mrp, float_format)
-                sheet.write_number(row_idx, 13, move.product_uom_qty or 0.0, float_format)
-                sheet.write_number(row_idx, 14, move.quantity or 0.0, float_format)
-                sheet.write_number(row_idx, 15, move.discount_fixed_amount or 0.0, float_format)
-                sheet.write_number(row_idx, 16, move.sub_total or 0.0, float_format)
-
-                row_idx += 1
+                    sheet.write(row_idx, col_idx, val)
 
         workbook.close()
         output.seek(0)
         file_data = base64.b64encode(output.read())
 
         attachment = self.env['ir.attachment'].create({
-            'name': 'pickings_operations_export.xlsx',
+            'name': 'order_for_supply_export.xlsx',
             'type': 'binary',
             'datas': file_data,
             'mimetype': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
