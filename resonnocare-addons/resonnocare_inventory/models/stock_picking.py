@@ -585,8 +585,6 @@ class StockPicking(models.Model):
     # =========================================================
     def _classify_item_style(self, item_style):
         s = (item_style or '').strip().lower()
-        if s == 'ha':
-            return 'ha'
         if 'receiver' in s or 'ric' in s or 'xreceiver' in s:
             return 'receiver'
         if 'sleeve' in s:
@@ -605,6 +603,8 @@ class StockPicking(models.Model):
             return 'mould'
         if 'accessor' in s:
             return 'accessories'
+        if 'kit' in s:
+            return 'kit'
         return 'other'
 
     def _add_combined_product(self, bucket_list, pname, qty, mrp, subtotal, disc=0.0):
@@ -759,10 +759,8 @@ class StockPicking(models.Model):
                 self._add_combined_product(buckets['accessories'], pname, qty_demand, mrp, subtotal, disc)
 
             # ---- Rollups ----
-            # Check item_style == 'ha' (case-insensitive) for the HA line
-            is_ha_line = (item_style or '').strip().lower() == 'ha'
-
-            if is_ha_line:
+            # Apply the special is_binaural rule ONLY for HA / KIT lines
+            if style == 'kit' or 'kit' in low_name:
                 row['ha_mrp'] += mrp
                 row['ha_qty'] += qty_demand
                 if not row['ha_name']:
@@ -771,17 +769,17 @@ class StockPicking(models.Model):
                     row['ha_category'] = item_style
 
                 if is_binaural:
-                    # HA line + is_binaural = True -> Order MRP uses MRP value only
+                    # Binaural HA/KIT: use MRP directly (not qty * MRP)
                     row['order_mrp'] += mrp
                     row['order_val_after_disc'] += subtotal if subtotal else mrp
                 else:
-                    # HA line + not binaural -> standard qty * MRP
+                    # Non-binaural HA/KIT: standard qty * MRP
                     row['order_mrp'] += mrp * qty_demand
                     row['order_val_after_disc'] += subtotal
                 row['discount'] += disc
 
             else:
-                # All non-HA lines remain unchanged
+                # All other lines remain unchanged
                 row['order_mrp'] += mrp * qty_demand
                 row['discount'] += disc
                 row['order_val_after_disc'] += subtotal
