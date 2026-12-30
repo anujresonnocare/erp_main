@@ -608,10 +608,6 @@ class StockPicking(models.Model):
         return 'other'
 
     def _add_combined_product(self, bucket_list, pname, qty, mrp, subtotal, disc=0.0):
-        """
-        Append or combine (pname -> summed qty/mrp/subtotal/disc) inside bucket_list.
-        bucket_list items: [pname, total_qty, total_mrp, total_subtotal, total_disc]
-        """
         for item in bucket_list:
             if item[0] == pname:
                 item[1] += qty
@@ -622,7 +618,6 @@ class StockPicking(models.Model):
         bucket_list.append([pname, qty, mrp, subtotal, disc])
 
     def _collect_order_for_supply_picking_row(self, picking):
-        """Build a flat dict for 1 picking (single vertical column)."""
         partner = picking.partner_id
         clinic = picking.supply_clinic_id
         auto_pos = picking.auto_po_ids
@@ -763,8 +758,9 @@ class StockPicking(models.Model):
             elif style == 'accessories':
                 self._add_combined_product(buckets['accessories'], pname, qty_demand, mrp, subtotal, disc)
 
-            # ---- Rollups with is_binaural rule ----
-            if style in ('kit', 'receiver', 'other') or 'kit' in low_name:
+            # ---- Rollups ----
+            # Apply the special is_binaural rule ONLY for HA / KIT lines
+            if style == 'kit' or 'kit' in low_name:
                 row['ha_mrp'] += mrp
                 row['ha_qty'] += qty_demand
                 if not row['ha_name']:
@@ -773,14 +769,17 @@ class StockPicking(models.Model):
                     row['ha_category'] = item_style
 
                 if is_binaural:
-                    # Use MRP directly instead of qty * MRP
+                    # Binaural HA/KIT: use MRP directly (not qty * MRP)
                     row['order_mrp'] += mrp
                     row['order_val_after_disc'] += subtotal if subtotal else mrp
                 else:
+                    # Non-binaural HA/KIT: standard qty * MRP
                     row['order_mrp'] += mrp * qty_demand
                     row['order_val_after_disc'] += subtotal
                 row['discount'] += disc
+
             else:
+                # All other lines remain unchanged
                 row['order_mrp'] += mrp * qty_demand
                 row['discount'] += disc
                 row['order_val_after_disc'] += subtotal
