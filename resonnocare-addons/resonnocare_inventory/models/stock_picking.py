@@ -791,11 +791,10 @@ class StockPicking(models.Model):
                     row['order_mrp'] = mrp * qty_demand
                     row['order_val_after_disc'] = (qty_demand * mrp) - disc
             else:
-                # Any remaining line not matched to a specific section -> Accessories
+                # Remaining unmatched lines go into Accessories
                 if not matched_specific:
                     self._add_combined_product(buckets['accessories'], pname, qty_demand, mrp, subtotal, disc)
 
-        # Fallback if no HA line found -> still keep order_type from flags
         if not row['order_type']:
             row['order_type'] = 'Rechargeable' if has_yes else 'Non Rechargeable'
 
@@ -849,11 +848,15 @@ class StockPicking(models.Model):
         row['accessory_name'] = join_names(buckets['accessories'])
         row['accessory_mrp'] = join_vals(buckets['accessories'], 2)
         row['accessory_qty'] = join_vals(buckets['accessories'], 1)
+        # Accessory Order MRP = qty * MRP
         row['accessory_order_mrp'] = ', '.join(
             str(fmt_num(item[1] * item[2])) for item in buckets['accessories']
         )
         row['accessory_discount'] = join_vals(buckets['accessories'], 4)
-        row['accessory_val_after_disc'] = join_vals(buckets['accessories'], 3)
+        # Accessory Order Val after disc = Accessory Order MRP - Discount
+        row['accessory_val_after_disc'] = ', '.join(
+            str(fmt_num((item[1] * item[2]) - item[4])) for item in buckets['accessories']
+        )
 
         return row
 
