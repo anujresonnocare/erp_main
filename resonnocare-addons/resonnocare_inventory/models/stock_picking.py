@@ -607,6 +607,20 @@ class StockPicking(models.Model):
             return 'kit'
         return 'other'
 
+    def _add_combined_product(self, bucket_list, pname, qty, mrp, subtotal, disc=0.0):
+        """
+        Append or combine (pname -> summed qty/mrp/subtotal/disc) inside bucket_list.
+        bucket_list items: [pname, total_qty, total_mrp, total_subtotal, total_disc]
+        """
+        for item in bucket_list:
+            if item[0] == pname:
+                item[1] += qty
+                item[2] += mrp
+                item[3] += subtotal
+                item[4] += disc
+                return
+        bucket_list.append([pname, qty, mrp, subtotal, disc])
+
     def _collect_order_for_supply_picking_row(self, picking):
         """Build a flat dict for 1 picking (single vertical column)."""
         partner = picking.partner_id
@@ -627,6 +641,23 @@ class StockPicking(models.Model):
             for po in auto_pos if po.date_approve
         ) if auto_pos else ''
 
+        # Buckets as lists of [pname, total_qty, total_mrp, total_subtotal, total_disc]
+        # so identical product names are combined (no duplicate names in the cell)
+        buckets = {
+            'receiver_right': [],
+            'receiver_left': [],
+            'sleeve': [],
+            'dome': [],
+            'ear_tip': [],
+            'slim_tube_right': [],
+            'slim_tube_left': [],
+            'thin_tube': [],
+            'charger_full': [],
+            'charger_name_only': [],
+            'mould': [],
+            'accessories': [],
+        }
+
         row = {
             'picking_name': picking.name,
             'patient_id': patient_id_val,
@@ -646,41 +677,6 @@ class StockPicking(models.Model):
             'order_val_after_disc': 0.0,
             'ha_colour': '',
             'ha_category': '',
-
-            'receiver_right': [],
-            'receiver_left': [],
-
-            'sleeve_qty': [],
-            'sleeve_type': [],
-
-            'dome_qty': [],
-            'dome_type': [],
-
-            'ear_tip_qty': [],
-            'ear_tip_type': [],
-
-            'slim_tube_right': [],
-            'slim_tube_left': [],
-
-            'thin_tube_qty': [],
-            'thin_tube_type': [],
-
-            'charger_name': [],
-            'charger_qty': [],
-            'charger_mrp': [],
-            'charger_value': [],
-
-            'mould_name': [],
-            'mould_qty': [],
-            'mould_mrp': [],
-            'mould_value': [],
-
-            'accessory_name': [],
-            'accessory_mrp': [],
-            'accessory_qty': [],
-            'accessory_order_mrp': [],
-            'accessory_discount': [],
-            'accessory_val_after_disc': [],
         }
 
         has_yes = False
@@ -693,7 +689,6 @@ class StockPicking(models.Model):
             style = self._classify_item_style(item_style)
             pname = prod.display_name or ''
 
-            # Rechargeable check from product
             rec_val = (getattr(prod, 'rechargeable', '') or '').lower()
             if rec_val == 'yes':
                 has_yes = True
@@ -701,7 +696,6 @@ class StockPicking(models.Model):
                 has_no = True
 
             qty_demand = move.product_uom_qty or 0.0
-            qty_done = move.quantity or 0.0
             mrp = move.list_price if move.list_price else (prod.list_price or 0.0)
             disc = move.discount_fixed_amount or 0.0
             subtotal = move.sub_total or 0.0
@@ -731,67 +725,55 @@ class StockPicking(models.Model):
                 elif 'accessor' in low_name:
                     style = 'accessories'
 
-            qty_str = str(int(qty_demand) if qty_demand == int(qty_demand) else qty_demand)
-
             # ---- Receiver ----
             if style == 'receiver':
                 if is_left:
-                    row['receiver_left'].append(pname)
+                    self._add_combined_product(buckets['receiver_left'], pname, qty_demand, mrp, subtotal, disc)
                 if is_right or not (is_left or is_right):
-                    row['receiver_right'].append(pname)
+                    self._add_combined_product(buckets['receiver_right'], pname, qty_demand, mrp, subtotal, disc)
 
             # ---- Sleeve ----
             elif style == 'sleeve':
-                row['sleeve_qty'].append(qty_str)
-                row['sleeve_type'].append(pname)
+                self._add_combined_product(buckets['sleeve'], pname, qty_demand, mrp, subtotal, disc)
 
             # ---- Dome ----
             elif style == 'dome':
-                row['dome_qty'].append(qty_str)
-                row['dome_type'].append(pname)
+                self._add_combined_product(buckets['dome'], pname, qty_demand, mrp, subtotal, disc)
 
             # ---- Ear Tip ----
             elif style == 'ear_tip':
-                row['ear_tip_qty'].append(qty_str)
-                row['ear_tip_type'].append(pname)
+                self._add_combined_product(buckets['ear_tip'], pname, qty_demand, mrp, subtotal, disc)
 
             # ---- Slim Tube ----
             elif style == 'slim_tube':
                 if is_left:
-                    row['slim_tube_left'].append(pname)
+                    self._add_combined_product(buckets['slim_tube_left'], pname, qty_demand, mrp, subtotal, disc)
                 if is_right or not (is_left or is_right):
-                    row['slim_tube_right'].append(pname)
+                    self._add_combined_product(buckets['slim_tube_right'], pname, qty_demand, mrp, subtotal, disc)
 
             # ---- Thin Tube ----
             elif style == 'thin_tube':
-                row['thin_tube_qty'].append(qty_str)
-                row['thin_tube_type'].append(pname)
+                self._add_combined_product(buckets['thin_tube'], pname, qty_demand, mrp, subtotal, disc)
 
             # ---- Charger ----
-            # If move.charger_id is present -> only Name, no Qty/MRP/Value
-            # If separate Charger line -> Name + Qty + MRP + Value
+            # If move.charger_id present -> name only (no qty/mrp/value)
+            # If separate Charger line -> full details (qty/mrp/value)
             elif style == 'charger' or charger_display:
-                row['charger_name'].append(str(charger_display or pname))
-                if not charger_display:
-                    row['charger_qty'].append(qty_str)
-                    row['charger_mrp'].append(str(mrp))
-                    row['charger_value'].append(str(subtotal))
+                ch_name = str(charger_display or pname)
+                if charger_display:
+                    # Kit line with charger -> name only (combine duplicates by name)
+                    if ch_name not in buckets['charger_name_only']:
+                        buckets['charger_name_only'].append(ch_name)
+                else:
+                    self._add_combined_product(buckets['charger_full'], ch_name, qty_demand, mrp, subtotal, disc)
 
             # ---- Mould ----
             elif style == 'mould':
-                row['mould_name'].append(pname)
-                row['mould_qty'].append(qty_str)
-                row['mould_mrp'].append(str(mrp))
-                row['mould_value'].append(str(subtotal))
+                self._add_combined_product(buckets['mould'], pname, qty_demand, mrp, subtotal, disc)
 
             # ---- Accessories ----
             elif style == 'accessories':
-                row['accessory_name'].append(pname)
-                row['accessory_mrp'].append(str(mrp))
-                row['accessory_qty'].append(qty_str)
-                row['accessory_order_mrp'].append(str(mrp * qty_demand))
-                row['accessory_discount'].append(str(disc))
-                row['accessory_val_after_disc'].append(str(subtotal))
+                self._add_combined_product(buckets['accessories'], pname, qty_demand, mrp, subtotal, disc)
 
             # ---- Rollups ----
             if style in ('kit', 'receiver', 'other') or 'kit' in low_name:
@@ -806,12 +788,75 @@ class StockPicking(models.Model):
             row['discount'] += disc
             row['order_val_after_disc'] += subtotal
 
-        # Join list fields
-        for k, v in list(row.items()):
-            if isinstance(v, list):
-                row[k] = ', '.join([str(x) for x in v if x not in (None, '')])
+        # ---------- Flatten combined buckets into display fields ----------
+        def fmt_num(n):
+            return int(n) if float(n).is_integer() else round(n, 2)
 
-        # Set Order Type based on product.rechargeable
+        def join_names(bucket):
+            seen_names = []
+            for item in bucket:
+                if item[0] not in seen_names:
+                    seen_names.append(item[0])
+            return ', '.join(seen_names)
+
+        def join_vals(bucket, idx):
+            return ', '.join(str(fmt_num(item[idx])) for item in bucket)
+
+        # Receiver
+        row['receiver_right'] = join_names(buckets['receiver_right'])
+        row['receiver_left'] = join_names(buckets['receiver_left'])
+
+        # Sleeve
+        row['sleeve_qty'] = join_vals(buckets['sleeve'], 1)
+        row['sleeve_type'] = join_names(buckets['sleeve'])
+
+        # Dome
+        row['dome_qty'] = join_vals(buckets['dome'], 1)
+        row['dome_type'] = join_names(buckets['dome'])
+
+        # Ear Tip
+        row['ear_tip_qty'] = join_vals(buckets['ear_tip'], 1)
+        row['ear_tip_type'] = join_names(buckets['ear_tip'])
+
+        # Slim Tube
+        row['slim_tube_right'] = join_names(buckets['slim_tube_right'])
+        row['slim_tube_left'] = join_names(buckets['slim_tube_left'])
+
+        # Thin Tube
+        row['thin_tube_qty'] = join_vals(buckets['thin_tube'], 1)
+        row['thin_tube_type'] = join_names(buckets['thin_tube'])
+
+        # Charger (name-only + full)
+        all_charger_names = list(buckets['charger_name_only']) + [i[0] for i in buckets['charger_full']]
+        # preserve order, remove duplicates
+        dedup_charger_names = []
+        for n in all_charger_names:
+            if n and n not in dedup_charger_names:
+                dedup_charger_names.append(n)
+        row['charger_name'] = ', '.join(dedup_charger_names)
+        row['charger_qty'] = join_vals(buckets['charger_full'], 1)
+        row['charger_mrp'] = join_vals(buckets['charger_full'], 2)
+        row['charger_value'] = join_vals(buckets['charger_full'], 3)
+
+        # Mould
+        row['mould_name'] = join_names(buckets['mould'])
+        row['mould_qty'] = join_vals(buckets['mould'], 1)
+        row['mould_mrp'] = join_vals(buckets['mould'], 2)
+        row['mould_value'] = join_vals(buckets['mould'], 3)
+
+        # Accessories
+        row['accessory_name'] = join_names(buckets['accessories'])
+        row['accessory_mrp'] = join_vals(buckets['accessories'], 2)
+        row['accessory_qty'] = join_vals(buckets['accessories'], 1)
+        row['accessory_order_mrp'] = join_vals(buckets['accessories'], 2)  # MRP * qty combined -> use subtotal+disc or recompute
+        # Better: compute order_mrp per item as qty*mrp
+        row['accessory_order_mrp'] = ', '.join(
+            str(fmt_num(item[1] * item[2])) for item in buckets['accessories']
+        )
+        row['accessory_discount'] = join_vals(buckets['accessories'], 4)
+        row['accessory_val_after_disc'] = join_vals(buckets['accessories'], 3)
+
+        # Order Type
         if has_yes:
             row['order_type'] = 'Rechargeable'
         elif has_no:
@@ -846,7 +891,6 @@ class StockPicking(models.Model):
         date_format = workbook.add_format({'num_format': 'dd/mm/yyyy'})
         float_format = workbook.add_format({'num_format': '#,##0.00'})
 
-        # EXACT 43 headers requested (no extra section header rows)
         vertical_headers = [
             ('Patient ID', 'patient_id'),
             ('Patient Name', 'patient_name'),
@@ -893,7 +937,6 @@ class StockPicking(models.Model):
             ('Accessory Order Val after disc (Rs.)', 'accessory_val_after_disc'),
         ]
 
-        # Column A = ITEM STYLE label, Columns B.. = one per picking
         sheet.write(0, 0, 'ITEM STYLE', header_format)
         sheet.set_column(0, 0, 44)
         for idx, rdata in enumerate(rows, start=1):
